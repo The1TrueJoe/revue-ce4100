@@ -13,10 +13,17 @@ CC=${CC:-gcc}
 # The only symbols ramboot.ko may import are these stock EXPORT_SYMBOL()s.
 ALLOWED='printk|filp_open|filp_close|kernel_read|__get_free_pages|free_pages'
 
-"$CC" -m32 -mregparm=3 -march=i686 -O2 -Wall -Wextra \
+CFLAGS="-m32 -mregparm=3 -march=i686 -O2 -Wall -Wextra \
 	-ffreestanding -fno-pic -fno-pie -fno-stack-protector \
-	-fno-asynchronous-unwind-tables -fno-unwind-tables \
-	-c "$SRC" -o "$OBJ"
+	-fno-asynchronous-unwind-tables -fno-unwind-tables"
+
+# Optional vermagic override for a QEMU stand-in kernel (VERMAGIC="2.6.x ... ").
+# Kept in its own arg so embedded spaces survive word-splitting.
+if [ -n "${VERMAGIC:-}" ]; then
+	"$CC" $CFLAGS -DRAMBOOT_VERMAGIC="\"$VERMAGIC\"" -c "$SRC" -o "$OBJ"
+else
+	"$CC" $CFLAGS -c "$SRC" -o "$OBJ"
+fi
 
 # -r keeps it relocatable; the stock loader resolves imports at insmod.
 ld -m elf_i386 -r "$OBJ" -o "$OUT"

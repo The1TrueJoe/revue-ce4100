@@ -71,3 +71,28 @@ jobs:
           name: ramboot-ko
           path: boot/ramboot/ramboot.ko
           if-no-files-found: error
+
+  qemu:
+    needs: [build, initramfs]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bzImage-revue-ce4100
+      - uses: actions/download-artifact@v4
+        with:
+          name: initramfs-revue-ce4100
+
+      # Boot the modern kernel + initramfs on emulated i386 and require the
+      # initramfs boot marker. Proves the kernel config, initramfs and console.
+      - name: QEMU boot smoke test
+        run: |
+          python3 emu/run_qemu.py --check --timeout 180 \
+            --kernel bzImage --initrd initramfs.cpio.gz

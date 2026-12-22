@@ -667,9 +667,16 @@ struct revue_module __this_module = {
 	.exit = cleanup_module,
 };
 
+/* Stock Revue vermagic; override with -DRAMBOOT_VERMAGIC="..." for a QEMU
+ * stand-in kernel (must match that kernel's vermagic exactly, trailing space
+ * included). */
+#ifndef RAMBOOT_VERMAGIC
+#define RAMBOOT_VERMAGIC "2.6.35.14-g701bc01 SMP preempt mod_unload ATOM "
+#endif
+
 __attribute__((section(".modinfo"), used))
 static const char _mi_license[]  = "license=GPL";
 __attribute__((section(".modinfo"), used))
-static const char _mi_vermagic[] = "vermagic=2.6.35.14-g701bc01 SMP preempt mod_unload ATOM ";
+static const char _mi_vermagic[] = "vermagic=" RAMBOOT_VERMAGIC;
 __attribute__((section(".modinfo"), used))
 static const char _mi_depends[]  = "depends=";
