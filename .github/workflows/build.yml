@@ -23,7 +23,7 @@ jobs:
         run: sh kernel/build.sh
 
       - name: Stage artifact
-        run: cp kernel/linux-*/arch/x86/boot/bzImage bzImage
+        run: cp linux-*/arch/x86/boot/bzImage bzImage
 
       - uses: actions/upload-artifact@v4
         with:
