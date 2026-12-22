@@ -144,19 +144,26 @@ int main(int argc, char **argv)
 	uint8_t *cmd = calloc(1, PAGE_SIZE);
 	strncpy((char *)cmd, cmdline, PAGE_SIZE - 1);
 
-	/* shim: xor ebp,ebp; xor edi,edi; xor ebx,ebx; mov $bp,%esi; mov $code32,%eax; jmp *%eax */
-	uint8_t shim[16] = {
+	/*
+	 * 32-bit boot protocol shim (18 bytes):
+	 *   31 ed              xor  %ebp,%ebp
+	 *   31 ff              xor  %edi,%edi
+	 *   31 db              xor  %ebx,%ebx
+	 *   be <imm32>         mov  $boot_params,%esi   imm at offset 7
+	 *   b8 <imm32>         mov  $code32_start,%eax   imm at offset 12
+	 *   ff e0              jmp  *%eax
+	 */
+	uint8_t shim[18] = {
 		0x31,0xed, 0x31,0xff, 0x31,0xdb,
-		0xbe, 0,0,0,0,          /* mov imm32, %esi  (boot_params) */
-		0xb8, 0,0,0,0,          /* mov imm32, %eax  (code32) -- patched below */
+		0xbe, 0,0,0,0,          /* offset 6: mov imm32,%esi; imm at 7..10 */
+		0xb8, 0,0,0,0,          /* offset 11: mov imm32,%eax; imm at 12..15 */
+		0xff,0xe0,              /* offset 16: jmp *%eax */
 	};
-	/* shim is 17 bytes incl final jmp; extend */
 	uint8_t shimbuf[PAGE_SIZE];
 	memset(shimbuf, 0, sizeof shimbuf);
 	memcpy(shimbuf, shim, sizeof shim);
-	memcpy(shimbuf + 6, &bp_mem, 4);
-	memcpy(shimbuf + 11, &code32, 4);
-	shimbuf[16] = 0xff; shimbuf[17] = 0xe0;   /* jmp *%eax */
+	memcpy(shimbuf + 7, &bp_mem, 4);
+	memcpy(shimbuf + 12, &code32, 4);
 
 	struct ramboot_segment segs[] = {
 		{ kf + pm_off, pm_sz,    kernel_mem, kernel_msz },
