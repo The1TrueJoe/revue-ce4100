@@ -17,3 +17,7 @@ initramfs/initramfs.cpio.gz
 # ramboot freestanding build output
 boot/ramboot/ramboot.ko
 boot/ramboot/*.o
+
+# python bytecode
+__pycache__/
+*.pyc
