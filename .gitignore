@@ -1,0 +1,10 @@
+# fetched kernel trees and tarballs
+linux-*/
+*.tar.xz
+*.tar.gz
+
+# build outputs
+bzImage
+*.o
+*.ko
+*.cmd

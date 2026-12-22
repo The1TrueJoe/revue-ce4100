@@ -1,0 +1,32 @@
+name: kernel
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod
+
+      # i686 CE4100 kernel. bzImage only here: it validates the config and
+      # platform selection without the long i386_defconfig module build.
+      - name: Build bzImage
+        env:
+          TARGETS: bzImage
+        run: sh kernel/build.sh
+
+      - name: Stage artifact
+        run: cp kernel/linux-*/arch/x86/boot/bzImage bzImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bzImage-revue-ce4100
+          path: bzImage
+          if-no-files-found: error
