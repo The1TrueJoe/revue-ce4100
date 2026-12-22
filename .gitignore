@@ -1,10 +1,15 @@
-# fetched kernel trees and tarballs
+# fetched sources and tarballs
 linux-*/
+busybox-*/
 *.tar.xz
 *.tar.gz
+*.tar.bz2
 
 # build outputs
 bzImage
+initramfs/busybox
+initramfs/root/
+initramfs/initramfs.cpio.gz
 *.o
 *.ko
 *.cmd

@@ -1,0 +1,13 @@
+#!/bin/sh
+# busybox udhcpc lease handler.
+case "$1" in
+  deconfig)
+    ifconfig "$interface" 0.0.0.0
+    ;;
+  bound|renew)
+    ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}"
+    [ -n "${router:-}" ] && route add default gw "$router" dev "$interface" 2>/dev/null
+    : > /etc/resolv.conf
+    for d in ${dns:-}; do echo "nameserver $d" >> /etc/resolv.conf; done
+    ;;
+esac

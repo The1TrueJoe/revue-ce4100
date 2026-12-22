@@ -30,3 +30,23 @@ jobs:
           name: bzImage-revue-ce4100
           path: bzImage
           if-no-files-found: error
+
+  initramfs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc gcc-multilib make bzip2 cpio gzip curl
+
+      - name: Build initramfs
+        run: sh initramfs/build-initramfs.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: initramfs-revue-ce4100
+          path: initramfs/initramfs.cpio.gz
+          if-no-files-found: error

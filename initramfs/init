@@ -1,0 +1,32 @@
+#!/bin/sh
+# revue-ce4100 initramfs init: RAM root for the kexec'd i686 kernel.
+# Priority is a network console over the wired e1000 NIC, then GPU bring-up.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
+
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts none /dev/pts
+
+# Load any modules shipped in the image (GPU driver, wifi, ...).
+for m in /lib/modules/*.ko; do
+    [ -e "$m" ] && insmod "$m" 2>/dev/null
+done
+
+# Wired NIC first: Intel CE4100 GbE (e1000). DHCP, static fallback.
+ifconfig lo 127.0.0.1 up
+ifconfig eth0 up
+udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
+    || ifconfig eth0 10.0.0.200 netmask 255.255.255.0
+echo "revue-ce4100: eth0 = $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')"
+
+# Interactive console over the network (telnet; swap for dropbear later).
+telnetd -l /bin/sh
+
+# GPU bring-up hooks, dropped in from powervr_sgx:
+#   /opt/gpu/load.sh  loads pvrsrvkm and uploads the microkernel
+#   /opt/gpu/smoke    a GLES smoke test
+[ -x /opt/gpu/load.sh ] && /opt/gpu/load.sh
+[ -x /opt/gpu/smoke ]   && /opt/gpu/smoke
+
+exec /bin/sh
