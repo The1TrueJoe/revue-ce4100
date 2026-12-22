@@ -38,7 +38,7 @@ extern int  kernel_read(void *file, unsigned long off, char *buf, unsigned long 
 extern unsigned long __get_free_pages(unsigned int gfp, unsigned int order);
 extern void free_pages(unsigned long addr, unsigned int order);
 
-#define PAGE_OFFSET  0xC0000000UL
+#define PAGE_OFFSET  0x80000000UL          /* Revue stock kernel: 2G/2G split */
 #define PAGE_SIZE    4096UL
 #define GFP_KERNEL   0xD0U                 /* __GFP_WAIT|IO|FS on 2.6.35 i386 */
 #define O_RDONLY     0
@@ -562,18 +562,18 @@ int init_module(void)
 	       load_e820(st, scratch), sub, st->cmdline);
 	free_pages((unsigned long)scratch, 0);
 
-	/* dual-mapped PAE page tables (identity 0..1G + 0xC0000000->0..1G) */
+	/* dual-mapped PAE tables: identity va 0-1G + kernel va 0x80000000->pa 0-1G */
 	for (j = 0; j < 512; j++)
 		st->pae_pd[j] = ((u64)j << 21) | 0x83ULL;        /* P|RW|PS 2 MiB */
-	st->pae_pdpt[0] = (u64)v2p(st->pae_pd) | 1ULL;
+	st->pae_pdpt[0] = (u64)v2p(st->pae_pd) | 1ULL;           /* va 0-1G  -> pa 0-1G */
 	st->pae_pdpt[1] = 0;
-	st->pae_pdpt[2] = 0;
-	st->pae_pdpt[3] = (u64)v2p(st->pae_pd) | 1ULL;
-	/* dual-mapped non-PAE PSE directory (4 MiB pages) */
-	for (j = 0; j < 768; j++)
+	st->pae_pdpt[2] = (u64)v2p(st->pae_pd) | 1ULL;           /* va 2-3G  -> pa 0-1G */
+	st->pae_pdpt[3] = 0;
+	/* dual-mapped non-PAE PSE directory (4 MiB pages), same 2G/2G split */
+	for (j = 0; j < 512; j++)                                /* va 0-2G identity */
 		st->pse_pd[j] = (j << 22) | 0x83U;
-	for (j = 768; j < 1024; j++)
-		st->pse_pd[j] = ((j - 768) << 22) | 0x83U;
+	for (j = 512; j < 1024; j++)                             /* va 2-4G -> pa 0-2G */
+		st->pse_pd[j] = ((j - 512) << 22) | 0x83U;
 
 	/* flat 4 GiB GDT: 0x10 code, 0x18 data */
 	st->gdt[0] = 0;
