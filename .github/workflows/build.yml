@@ -51,7 +51,7 @@ jobs:
           path: initramfs/initramfs.cpio.gz
           if-no-files-found: error
 
-  loader:
+  ramboot:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,13 +59,15 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc gcc-multilib make
+          sudo apt-get install -y --no-install-recommends gcc gcc-multilib binutils
 
-      - name: Build ramboot-load (static i386)
-        run: make -C boot/loader
+      # Freestanding warm-jump module for the stock 2.6.35.14 kernel.
+      # No kernel source tree needed; build.sh verifies imports + vermagic.
+      - name: Build ramboot.ko
+        run: sh boot/ramboot/build.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ramboot-load
-          path: boot/loader/ramboot-load
+          name: ramboot-ko
+          path: boot/ramboot/ramboot.ko
           if-no-files-found: error

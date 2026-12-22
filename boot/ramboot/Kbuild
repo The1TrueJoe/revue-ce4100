@@ -1,2 +1,0 @@
-obj-m := ramboot.o
-ramboot-objs := ramboot_main.o relocate_kernel_32.o

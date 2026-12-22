@@ -13,3 +13,7 @@ initramfs/initramfs.cpio.gz
 *.o
 *.ko
 *.cmd
+
+# ramboot freestanding build output
+boot/ramboot/ramboot.ko
+boot/ramboot/*.o
