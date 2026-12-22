@@ -108,3 +108,6 @@ hard spots:
   map read from `/proc/iomem`.
 - Load address. Load the kernel at `0x100000`; the target sets
   `CONFIG_RELOCATABLE`, which tolerates it, but keep `pref_address` in mind.
+- Page allocation. ramboot stages into plain `alloc_page()` memory, not yet kept
+  out of the destination ranges (the `kimage_alloc_page()` port). A source page
+  that lands on a destination corrupts the copy. Harden this before trusting it.

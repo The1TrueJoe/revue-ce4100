@@ -50,3 +50,22 @@ jobs:
           name: initramfs-revue-ce4100
           path: initramfs/initramfs.cpio.gz
           if-no-files-found: error
+
+  loader:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc gcc-multilib make
+
+      - name: Build ramboot-load (static i386)
+        run: make -C boot/loader
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ramboot-load
+          path: boot/loader/ramboot-load
+          if-no-files-found: error
