@@ -10,10 +10,10 @@ reboot, not a brick.
 2. Root. Run the existing public Revue root tool (see "Root") to get uid 0.
 3. Allow unsigned modules. The stock kernel enforces module signing; the root
    tool's companion `codesign` turns that off so our module loads.
-4. `insmod ramboot.ko`. Our out-of-tree module supplies the kexec this kernel
-   was built without (see "Why a module").
-5. `ramboot-load`. Userspace stages our `bzImage` + `initramfs.cpio.gz` + boot
-   params into RAM through the module, then triggers the jump.
+4. Stage `/tmp/ramboot/` with `vmlinuz` (modern bzImage), `initrd`, `ramboot.ko`
+   and optionally `cmdline` / `ce4100.dtb`.
+5. `insmod ramboot.ko` (via `ramboot_boot.sh`). The module parses the bzImage,
+   stages it in RAM, builds boot_params, and does the warm jump.
 6. The modern kernel runs from RAM. eth0 (e1000) comes up, telnet + netconsole
    are the console, the GPU driver loads. Reboot returns to stock.
 
@@ -21,72 +21,72 @@ reboot, not a brick.
 
 - Stock kernel `2.6.35.14-g701bc01`, `#1 SMP PREEMPT`, **i386**
   (`startup_32_smp`, `i386_start_kernel`). 667 MB RAM.
-- **No CONFIG_KEXEC**: `sys_kexec_load` and `compat_sys_kexec_load` are the weak
-  `-ENOSYS` stub (both resolve to one address, `0x80141420`), and there is no
-  `machine_kexec` or `relocate_kernel` symbol. The kernel cannot kexec, so we
-  bring our own.
-- `/proc/kallsyms` is readable with addresses (no `kptr_restrict`), and
-  `kallsyms_lookup_name` is available to modules on 2.6.35, so `ramboot.ko`
-  resolves what it needs (`__get_free_pages`, `free_pages`, `machine_shutdown`)
-  at load. The stock build is fixed and has no KASLR, so addresses are stable,
-  but resolving by name avoids hardcoding them.
-- `/dev/mem` is world rw; handy for reading `/proc/iomem` and for inspection,
-  not required for the jump.
+- Module ABI, read out of stock `/system/lib/modules/*.ko`:
+  vermagic `2.6.35.14-g701bc01 SMP preempt mod_unload ATOM ` (trailing space),
+  `sizeof(struct module)` = 0x13c, `.name` @ 0x0c, `.init` @ 0xbc, `.exit` @ 0x12c.
+  The module hand-crafts these so stock `insmod` accepts a tree-less build.
+- **No CONFIG_KEXEC**: `sys_kexec_load` / `compat_sys_kexec_load` are the weak
+  `-ENOSYS` stub (both at `0x80141420`), and there is no `machine_kexec` or
+  `relocate_kernel` symbol. The kernel cannot kexec, so we bring our own.
+- Exported symbols the module imports (resolved at insmod): `printk`,
+  `filp_open`, `filp_close`, `kernel_read`, `__get_free_pages`, `free_pages`.
+- `/proc/kallsyms` readable with addresses, `/proc/iomem` readable (the module
+  parses it for e820), `/dev/mem` world rw (handy for inspection).
 
-## Why a module
+## Why a freestanding module
 
-kexec is two halves: a syscall that stages the new kernel into kernel memory,
-and `machine_kexec`, which copies those segments to their final physical homes
-from a small identity-mapped control page and jumps. With `CONFIG_KEXEC` off
-both halves are gone. `ramboot.ko` reimplements the minimum for this board:
+kexec is two halves: a syscall that stages the new kernel, and `machine_kexec`,
+which copies the segments to their physical homes from an identity-mapped
+control page and jumps. With `CONFIG_KEXEC` off both are gone, so `ramboot.ko`
+does the job itself.
 
-- i386 only, uniprocessor (the CE4150 is one core, so no second-CPU teardown).
-- No crashdump, no preserve-context, non-PAE (the stock map is 2-level).
-- Loads a plain 32-bit `bzImage`, not a crash kernel.
+The stock 2.6.35.14 Google TV kernel **source is not available** (the Google
+Code GTV mirror only ever held the 2.6.23 tree and is now behind auth; Logitech
+dropped the Revue; Intel's CE4100 SDK was OEM-only). So the module is built
+**freestanding** — plain `gcc -m32 -mregparm=3 -ffreestanding`, no kernel
+headers, no `KSRC`. It needs the kernel only through:
 
-The machine-dependent core is a faithful port of 2.6.35's
-`arch/x86/kernel/machine_kexec_32.c`, and the relocate stub is taken **verbatim**
-from that same tree's `relocate_kernel_32.S` (proven code; not reimplemented).
-Both need the matching stock kernel source: `2.6.35.14`, from the Google TV GPL
-drop (see [[c4-gpl-source]] in project notes). The build points `KSRC` at it.
+- a handful of stable `EXPORT_SYMBOL()`s (above), resolved by the loader, and
+- the exact `.gnu.linkonce.this_module` layout and `.modinfo` vermagic, both
+  lifted from a stock `.ko`.
+
+This is the same technique proven on the sibling CE4100 board (the D-Link Boxee
+Box warm-jump project); `ramboot.c` is our own implementation for the Revue.
 
 ## ramboot.ko
 
-Char device `/dev/ramboot`. Two ioctls mirroring `sys_kexec_load` /
-`reboot(LINUX_REBOOT_CMD_KEXEC)`:
+A single module (`init_module` does everything; there is no char device). On
+`insmod` it:
 
-- `RAMBOOT_LOAD`: `{ unsigned long entry; unsigned nr_segments;
-  struct ramboot_segment segs[]; }`, where `ramboot_segment` is kexec's
-  `{ const void *buf; size_t bufsz; unsigned long mem; size_t memsz; }`. The
-  module copies each segment into kernel pages and builds the relocate page
-  list (the `IND_DESTINATION` / `IND_SOURCE` / `IND_INDIRECTION` / `IND_DONE`
-  words), exactly as `kimage_load_normal_segment` does.
-- `RAMBOOT_EXEC`: allocate the control page, copy `relocate_kernel` into it,
-  build the identity page tables (`kexec_pgd`/`pmd`/`pte` as `machine_kexec_32`
-  does), `local_irq_disable()`, optionally `machine_shutdown()`, then jump into
-  `relocate_kernel(page_list, control_page, entry, has_pae=0,
-  preserve_context=0)`. It does not return.
+1. Reads `/tmp/ramboot/vmlinuz`, validates the bzImage `HdrS` magic, copies the
+   setup header into boot_params, and reads the protected-mode payload into
+   collision-free pages (`alloc_clean()` keeps them out of the destinations).
+2. Reads `/tmp/ramboot/initrd` (optional) the same way.
+3. Builds boot_params: `code32_start`, `ramdisk_image`/`size`, `cmd_line_ptr`,
+   `type_of_loader`, loadflags, `hardware_subarch = 4` (X86_SUBARCH_CE4100 — the
+   modern kernel then selects the CE4100 platform), and an optional `SETUP_DTB`
+   pointing at `/tmp/ramboot/ce4100.dtb`.
+4. Builds the e820 map from `/tmp/ramboot/e820` if present, else from
+   `/proc/iomem`, and guarantees usable RAM below 1 MiB for the modern kernel's
+   realmode trampoline.
+5. Builds dual-mapped page tables (PAE 2 MiB or non-PAE 4 MiB, chosen at run
+   time from CR4.PAE), a flat 4 GiB GDT, and copies the trampoline into staging.
+6. If `/tmp/ramboot/dryrun` exists: frees everything and returns `-11` **without
+   jumping** (safe hardware test). Otherwise it jumps.
 
-## ramboot-load (userspace)
+The trampoline (position-independent asm): mask the PICs, switch CR3 to the
+dual map, jump to the identity-mapped physical EIP, clear CR0.PG and CR4.PAE,
+load the flat GDT, quiesce the LAPIC and re-arm the PIT (so the new kernel's
+`check_timer()` sees IRQ0 ticks), copy the kernel to `0x02000000` and the initrd
+to `0x04000000`, then enter the Linux 32-bit boot protocol
+(`%esi = boot_params`, `%ebp/%edi/%ebx = 0`, `jmp code32_start`).
 
-Ports kexec-tools' i386 `bzImage` loader (next commit):
+## Testing in QEMU
 
-1. Read the `bzImage` setup header (offset `0x1f1`): `setup_sects`,
-   `code32_start`, relocatable flags, `init_size`.
-2. Lay out segments: protected-mode kernel at `0x100000`; initramfs high (just
-   under the top of RAM from `/proc/iomem`); `boot_params` (zero page) and
-   cmdline in free pages; a short shim that sets `%esi = boot_params` and jumps
-   to the kernel's 32-bit entry (this replaces kexec purgatory, which we do not
-   need for a known-good local image).
-3. Fill `boot_params`: copy in the setup header, set `type_of_loader`, the
-   `CAN_USE_HEAP`/`LOADED_HIGH` loadflags, `cmd_line_ptr`,
-   `ramdisk_image`/`ramdisk_size`, and an e820 map built from `/proc/iomem`
-   `System RAM` lines.
-4. `ioctl(RAMBOOT_LOAD, entry=shim, segs)` then `ioctl(RAMBOOT_EXEC)`.
-
-Default cmdline: `console=ttyS0,115200 console=tty0 earlyprintk=serial
-netconsole=@/,@<host-ip>/`. With e1000 up, netconsole and telnet both work once
-init runs; serial is harmless if UART1 is dead.
+`emu/` boots this without the box. `run_qemu.py` direct-boots the modern
+kernel+initramfs on `qemu-system-i386` and checks for the boot marker (the
+`qemu` CI job runs this on every push). `test_warmjump.py` runs the full jump
+against a stand-in stock kernel. See [`../emu/README.md`](../emu/README.md).
 
 ## Root
 
@@ -98,16 +98,15 @@ invocation are in the project device notes.
 
 ## Status and risks
 
-Unverified end to end: `ramboot.ko` and `ramboot-load` are written against the
-confirmed stock kernel but cannot be exercised until the box is rooted. Known
-hard spots:
+The module builds in CI and the modern kernel+initramfs boot in QEMU. The
+warm-jump has **not** been run on real CE4100 silicon yet. Known hard spots:
 
-- The relocate jump. A wrong identity map or control-page copy hangs the box
-  and needs a power cycle. Build netconsole in and watch it the first time.
-- e820. A wrong synthesized map can hide RAM or clobber memory; prefer the real
-  map read from `/proc/iomem`.
-- Load address. Load the kernel at `0x100000`; the target sets
-  `CONFIG_RELOCATABLE`, which tolerates it, but keep `pref_address` in mind.
-- Page allocation. ramboot stages into plain `alloc_page()` memory, not yet kept
-  out of the destination ranges (the `kimage_alloc_page()` port). A source page
-  that lands on a destination corrupts the copy. Harden this before trusting it.
+- The relocate jump. A wrong dual map, GDT or copy hangs the box and needs a
+  power cycle. Use the dry run first, then build netconsole in and watch it.
+- e820 / low RAM. The modern kernel needs usable RAM < 1 MiB; the module
+  synthesizes it if `/proc/iomem` omits it (the CE4100 map can).
+- Load address. Kernel at `0x02000000`, initrd at `0x04000000`; the target is
+  `CONFIG_RELOCATABLE`. Both regions are 16 MiB — raise the limits if a payload
+  grows past that.
+- CE4100 platform. QEMU boots as a PC (subarch 0); the CE4100 device tree / SGX
+  path only runs on the box (subarch 4) and is still unproven there.

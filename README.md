@@ -43,9 +43,13 @@ compat layer, unlike the EA (x86_64 kernel + 32-bit DDK over compat).
 |---|---|
 | `kernel/` | i686 config fragment and build script: CE4100 platform plus the SGX driver's kernel options. |
 | `initramfs/` | Minimal RAM root: busybox, eth0 up for a network console (netconsole + dropbear), the DDK userspace, driver load, a GLES smoke test. |
-| `boot/` | The RAM-boot hand-off from the rooted stock kernel. |
+| `boot/` | The RAM-boot hand-off: a freestanding warm-jump module (`ramboot.ko`) for the stock 2.6.35 kernel, built with no kernel source tree. |
+| `emu/` | QEMU harness: direct-boot the kernel+initramfs and test the warm-jump without the box. |
 | `docs/` | `BRINGUP.md`: the full chain, step by step. |
 
 ## Status
 
-Scaffolding. Nothing boots yet.
+The kernel, initramfs and the freestanding `ramboot.ko` build in CI, and the
+modern kernel + initramfs boot under QEMU (`emu/`). The warm-jump has not been
+run on the real box yet — that needs the one-time root step; a dry-run mode
+validates everything on hardware before the first real jump.
