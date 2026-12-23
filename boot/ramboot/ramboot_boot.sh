@@ -12,7 +12,11 @@
 #         sh ramboot_boot.sh jump       # real warm-jump (console switches to the new kernel)
 #
 # The module reads e820 from /proc/iomem itself, so no awk/host tools are needed.
-set -eu
+set -u
+# Some callers (nandpwn's exec'd shell) start with a sparse env; make sure the
+# box's standard binaries are reachable.
+PATH=${PATH:-}:/sbin:/vendor/bin:/system/sbin:/bin:/usr/bin:/system/bin:/system/xbin
+export PATH
 RB=${RB:-/tmp/ramboot}
 MODE=${1:-dryrun}
 
@@ -52,7 +56,7 @@ echo "8 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
 sync
 echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 
-echo "[ramboot] staged:"; ls -l "$RB"
+echo "[ramboot] staged:"; ls -l "$RB" 2>&1 || true
 echo "[ramboot] insmod ramboot.ko ..."
 if ! insmod "$RB/ramboot.ko"; then
 	# Dry run returns an error code by design (nothing jumped); real failures

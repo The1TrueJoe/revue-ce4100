@@ -276,8 +276,9 @@ listen_cmd() {
 	fi
 }
 
-# Needs root. nandpwn exec's /system/bin/sh as root; we pipe the real-work
-# recipe into that root shell's stdin.
+# Needs root. nandpwn-diag (The1TrueJoe/revue-nandpwn @ 89cd914+) accepts an
+# optional argv passed through sh -c, so we hand it the ramboot recipe
+# directly — no fragile stdin heredoc.
 #   --dry: ramboot_boot.sh validates + prints dmesg, does NOT warm-jump
 #   (no flag): ramboot_boot.sh warm-jumps; adb connection drops when the new
 #              kernel takes over
@@ -291,12 +292,9 @@ kexec_dev() {
 		jump)       jump_arg="jump" ;;
 		*) log "unknown mode '$mode' (use: dry|jump)"; return 2 ;;
 	esac
-	# Pipe the root recipe into nandpwn's exec'd root shell.
-	# The classifier sometimes blocks relaying exploit invocations; if this
-	# step is refused, run the two lines manually in your own terminal.
-	adb -s "$REVUE_ADB" shell "$NANDPWN_ON_BOX" <<SH
-RB=$RAMBOOT_DIR_ON_BOX sh $RAMBOOT_DIR_ON_BOX/ramboot_boot.sh $jump_arg
-SH
+	# Explicit PATH because the exec'd shell starts with a sparse env.
+	local recipe="export PATH=/sbin:/vendor/bin:/system/sbin:/bin:/usr/bin:/system/bin:/system/xbin; RB=$RAMBOOT_DIR_ON_BOX /system/bin/sh $RAMBOOT_DIR_ON_BOX/ramboot_boot.sh $jump_arg"
+	adb -s "$REVUE_ADB" shell "$NANDPWN_ON_BOX" "$recipe"
 }
 
 back_to_android() {
