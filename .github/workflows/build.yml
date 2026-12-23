@@ -114,7 +114,10 @@ jobs:
           repository: The1TrueJoe/powervr_sgx
           ref: ${{ inputs.sgx_ref || 'sgx535-bringup' }}
           path: powervr_sgx
-          sparse-checkout: drm
+          # drm/powervr_sgx links the uAPI and command files from docs/uapi.
+          sparse-checkout: |
+            drm
+            docs/uapi
 
       - name: Install build deps
         run: |
