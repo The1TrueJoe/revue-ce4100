@@ -1,0 +1,42 @@
+serial: 8250: early console forces UART_IER_UUE for XScale ports
+
+The generic 8250 earlycon preserves UART_IER_UUE if it is already set in
+IER, but clears every other IER bit ("no interrupt"). On the Intel
+CE4100 XScale-variant UART the TX pin is held low while UUE is clear,
+so a port whose UUE was cleared before earlycon runs stays stuck low
+and emits a continuous stream of start bits.
+
+Stock Android on the Logitech Revue disables the PCI UART at probe
+("PCI INT A disabled" in dmesg), and the full 8250_pci driver that
+knows to set UUE on PORT_XSCALE does not run until much later in boot.
+In the kexec'd dev kernel, 465 KB of 0x00 is read in 40 s at 115200 on
+a scope-level-matched FTDI, which is exactly the "line-stuck-low"
+signature at that baud. No kernel log comes out.
+
+Force UUE on in the two earlycon IER writes. On non-XScale UARTs bit 6
+of IER is reserved and ignored, so setting it is a no-op there; on the
+CE4100 it enables the transmitter so earlycon writes actually reach the
+TX pin.
+
+Author: Joseph Telaak <joseph@telaak.dev>
+---
+--- a/drivers/tty/serial/8250/8250_early.c
++++ b/drivers/tty/serial/8250/8250_early.c
+@@ -137,7 +137,7 @@ static void __init init_port(struct earlycon_device *device)
+
+ 	serial8250_early_out(port, UART_LCR, UART_LCR_WLEN8);		/* 8n1 */
+ 	ier = serial8250_early_in(port, UART_IER);
+-	serial8250_early_out(port, UART_IER, ier & UART_IER_UUE); /* no interrupt */
++	serial8250_early_out(port, UART_IER, UART_IER_UUE); /* no interrupt, UUE on for XScale */
+ 	serial8250_early_out(port, UART_FCR, 0);	/* no fifo */
+ 	serial8250_early_out(port, UART_MCR, UART_MCR_DTR | UART_MCR_RTS);
+
+@@ -163,7 +163,7 @@ early_serial8250_setup(struct earlycon_device *device,
+
+ 		/* assume the device was initialized, only mask interrupts */
+ 		ier = serial8250_early_in(port, UART_IER);
+-		serial8250_early_out(port, UART_IER, ier & UART_IER_UUE);
++		serial8250_early_out(port, UART_IER, UART_IER_UUE);
+ 	} else
+ 		init_port(device);
+
