@@ -33,16 +33,17 @@ step (kernel, initramfs) is ours.
 
 ## Target kernel
 
-Linux 7.1.x, i686, matching what `powervr_sgx` builds against. Because the
-SGX535 DDK userspace is i386, this board runs the DDK natively with no IA32
-compat layer, unlike the EA (x86_64 kernel + 32-bit DDK over compat).
+Linux 7.1.x, i686, a version `powervr_sgx`'s CI builds against. The GPU runs
+on `powervr_sgx`, the open driver, not the vendor DDK: `kernel/build.sh` with
+`DRIVER=` drops it in as a module with its SGX535 option on (the `driver` CI
+job does this from powervr_sgx's `sgx535-bringup` branch).
 
 ## Layout
 
 | Dir | What |
 |---|---|
-| `kernel/` | i686 config fragment and build script: CE4100 platform plus the SGX driver's kernel options. |
-| `initramfs/` | Minimal RAM root: busybox, eth0 up for a network console (netconsole + dropbear), the DDK userspace, driver load, a GLES smoke test. |
+| `kernel/` | i686 config fragments and build script: CE4100 platform, plus `powervr_sgx.config` when the driver is dropped in. |
+| `initramfs/` | Minimal RAM root: busybox, eth0 up for a network console (netconsole + dropbear), `powervr_sgx` as a module loaded by hand, optional GPU hooks. |
 | `boot/` | The RAM-boot hand-off: a freestanding warm-jump module (`ramboot.ko`) for the stock 2.6.35 kernel, built with no kernel source tree. |
 | `emu/` | QEMU harness: direct-boot the kernel+initramfs and test the warm-jump without the box. |
 | `docs/` | `BRINGUP.md`: the full chain, step by step. |

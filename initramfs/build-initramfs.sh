@@ -36,8 +36,10 @@ cp "$here/busybox" "$root/bin/busybox"
 install -m 0755 "$here/init" "$root/init"
 install -m 0755 "$here/udhcpc.script" "$root/etc/udhcpc.script"
 
-for a in sh ash ifconfig route udhcpc telnetd insmod modprobe lsmod mount \
-         umount mkdir ln cat ls dmesg ping sed awk sleep; do
+# The SGX535 board plan also needs lspci, modinfo, grep, tail, wc and uname.
+for a in sh ash ifconfig route udhcpc telnetd insmod modprobe lsmod rmmod \
+         modinfo lspci mount umount mkdir ln cat ls dmesg ping sed awk sleep \
+         grep tail wc uname; do
   ln -sf busybox "$root/bin/$a"
 done
 

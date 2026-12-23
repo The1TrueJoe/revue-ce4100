@@ -10,16 +10,18 @@ e1000 NIC, then hand off to the GPU bring-up hooks.
 | `udhcpc.script` | busybox DHCP lease handler. |
 | `build-initramfs.sh` | Builds static busybox and packs `initramfs.cpio.gz`. CI or a Linux builder, never the Mac. |
 
-## GPU hooks
+## The GPU driver
 
-`init` runs these if present, so `powervr_sgx` owns GPU bring-up without this
-repo knowing driver details:
+`powervr_sgx` comes from `kernel/build.sh` run with `DRIVER=` (a powervr_sgx
+checkout) and `MODULES_OUT=`; pack with `MODULES_DIR=$MODULES_OUT/lib/modules`
+so `modprobe` finds it. `init` never loads it: the SGX535 board plan
+(powervr_sgx `docs/porting/cores/sgx535-board-plan.md`) reads the bus first,
+then loads it by hand at gate 1.
 
-- `/opt/gpu/load.sh` loads `pvrsrvkm` and uploads the microkernel.
-- `/opt/gpu/smoke` a GLES smoke test.
+`init` also runs these if present, for later gates:
 
-Drop the driver module under `/lib/modules/` (via `MODULES_DIR=`) and the
-userspace under `/opt/gpu/` when packing.
+- `/opt/gpu/load.sh`: driver load and microkernel set-up.
+- `/opt/gpu/smoke`: a GLES smoke test.
 
 ## Console
 

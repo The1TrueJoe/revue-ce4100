@@ -2,6 +2,10 @@ name: kernel
 on:
   push:
   workflow_dispatch:
+    inputs:
+      sgx_ref:
+        description: powervr_sgx branch or commit for the driver job
+        default: sgx535-bringup
 
 jobs:
   build:
@@ -96,3 +100,64 @@ jobs:
         run: |
           python3 emu/run_qemu.py --check --timeout 180 \
             --kernel bzImage --initrd initramfs.cpio.gz
+
+  # The kernel with powervr_sgx dropped in (its SGX535 option on) and an
+  # initramfs carrying its module. QEMU has no SGX535: the boot proves the
+  # images only.
+  driver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: The1TrueJoe/powervr_sgx
+          ref: ${{ inputs.sgx_ref || 'sgx535-bringup' }}
+          path: powervr_sgx
+          sparse-checkout: drm
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod \
+            make bzip2 cpio gzip curl patch qemu-system-x86
+
+      - name: Build bzImage and modules with powervr_sgx
+        env:
+          DRIVER: ${{ github.workspace }}/powervr_sgx
+          MODULES_OUT: ${{ github.workspace }}/mods
+        run: sh kernel/build.sh
+
+      - name: The module has the SGX535 entry
+        run: |
+          ko=$(find mods -name powervr_sgx.ko)
+          test -n "$ko"
+          modinfo -F alias "$ko" | grep -i 'v00008086d00002E5B'
+          modinfo -F parm "$ko" | grep bringup_gate
+          echo "powervr_sgx $(git -C powervr_sgx rev-parse HEAD)" | tee driver-commit.txt
+
+      - name: Build initramfs with the modules
+        env:
+          MODULES_DIR: ${{ github.workspace }}/mods/lib/modules
+        run: sh initramfs/build-initramfs.sh
+
+      - name: Stage
+        run: |
+          cp linux-*/arch/x86/boot/bzImage bzImage
+          cp initramfs/initramfs.cpio.gz initramfs.cpio.gz
+          sha256sum bzImage initramfs.cpio.gz | tee -a driver-commit.txt
+
+      - name: QEMU boot smoke test
+        run: |
+          python3 emu/run_qemu.py --check --timeout 180 \
+            --kernel bzImage --initrd initramfs.cpio.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powervr-sgx-revue-ce4100
+          path: |
+            bzImage
+            initramfs.cpio.gz
+            driver-commit.txt
+          if-no-files-found: error

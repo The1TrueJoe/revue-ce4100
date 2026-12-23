@@ -8,8 +8,10 @@ mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts none /dev/pts
 
-# Load any modules shipped in the image (GPU driver, wifi, ...).
+# Load any loose modules shipped in the image (wifi, ...). Never powervr_sgx:
+# the SGX535 board plan loads it by hand, after reading the bus.
 for m in /lib/modules/*.ko; do
+    case "$m" in */powervr_sgx.ko) continue ;; esac
     [ -e "$m" ] && insmod "$m" 2>/dev/null
 done
 
@@ -29,9 +31,10 @@ echo "========================================"
 # Interactive console over the network (telnet; swap for dropbear later).
 telnetd -l /bin/sh
 
-# GPU bring-up hooks, dropped in from powervr_sgx:
-#   /opt/gpu/load.sh  loads pvrsrvkm and uploads the microkernel
-#   /opt/gpu/smoke    a GLES smoke test
+# Optional GPU hooks, for later gates (powervr_sgx's microkernel and a GLES
+# smoke test). Absent for the first SGX535 probes: those run by hand.
+#   /opt/gpu/load.sh
+#   /opt/gpu/smoke
 [ -x /opt/gpu/load.sh ] && /opt/gpu/load.sh
 [ -x /opt/gpu/smoke ]   && /opt/gpu/smoke
 
