@@ -31,6 +31,22 @@ else
 	echo "[ramboot] MODE=dryrun — will stage, validate and return to stock OS"
 fi
 
+# The module filp_open()'s files under /tmp/ramboot/ (compile-time path).
+# If RB is elsewhere (e.g. /data/local/tmp/ramboot on Android), symlink each
+# staged file into /tmp/ramboot/ so the hardcoded paths still resolve.
+# /tmp is /var/tmp on the Revue's stock image, writable by root.
+if [ "$RB" != "/tmp/ramboot" ]; then
+	mkdir -p /tmp/ramboot
+	for f in vmlinuz initrd cmdline e820 subarch ce4100.dtb dryrun ramboot.ko; do
+		if [ -e "$RB/$f" ]; then
+			rm -f "/tmp/ramboot/$f"
+			ln -s "$RB/$f" "/tmp/ramboot/$f" 2>/dev/null \
+				|| cp "$RB/$f" "/tmp/ramboot/$f"
+		fi
+	done
+	echo "[ramboot] mirrored $RB -> /tmp/ramboot (module reads from the latter)"
+fi
+
 # Verbose kernel log + free RAM for a clean contiguous allocation.
 echo "8 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
 sync
