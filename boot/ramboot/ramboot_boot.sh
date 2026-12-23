@@ -13,7 +13,7 @@
 #
 # The module reads e820 from /proc/iomem itself, so no awk/host tools are needed.
 set -eu
-RB=/tmp/ramboot
+RB=${RB:-/tmp/ramboot}
 MODE=${1:-dryrun}
 
 [ -f "$RB/vmlinuz" ]    || { echo "missing $RB/vmlinuz"; exit 1; }
