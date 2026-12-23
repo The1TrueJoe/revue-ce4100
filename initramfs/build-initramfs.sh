@@ -28,16 +28,74 @@ if [ ! -x "$here/busybox" ]; then
   cd "$here"
 fi
 
+# 1b. Static 32-bit dropbear (SSH). Pubkey-only — we don't link crypt() so
+# password auth is compiled out (sidesteps the Ubuntu runner missing
+# libcrypt-dev headers and lets us statically link cleanly).
+DBVER="${DBVER:-2022.83}"
+if [ ! -x "$here/dropbear" ]; then
+  [ -d "dropbear-$DBVER" ] || {
+    curl -fLO "https://matt.ucc.asn.au/dropbear/releases/dropbear-$DBVER.tar.bz2"
+    tar xf "dropbear-$DBVER.tar.bz2"
+  }
+  cd "dropbear-$DBVER"
+  cat > localoptions.h <<'OPTS'
+#define DROPBEAR_SVR_PASSWORD_AUTH 0
+#define DROPBEAR_SVR_AUTH_PASSWORD_EMPTY 0
+#define DROPBEAR_SVR_PUBKEY_AUTH 1
+#define DROPBEAR_CLI_PASSWORD_AUTH 0
+OPTS
+  CC="gcc -m32" LDFLAGS="-static" ./configure --host=i686-linux --disable-zlib --disable-syslog
+  make CC="gcc -m32" LDFLAGS="-static" -j"$JOBS" PROGRAMS="dropbear dropbearkey"
+  cp dropbear "$here/dropbear"
+  cp dropbearkey "$here/dropbearkey"
+  cd "$here"
+fi
+
 # 2. Root layout.
 rm -rf "$root"
 mkdir -p "$root"/bin "$root"/sbin "$root"/etc "$root"/proc "$root"/sys \
          "$root"/dev "$root"/lib/modules "$root"/lib/firmware "$root"/opt/gpu
 cp "$here/busybox" "$root/bin/busybox"
+install -m 0755 "$here/dropbear" "$root/bin/dropbear"
+install -m 0755 "$here/dropbearkey" "$root/bin/dropbearkey"
 install -m 0755 "$here/init" "$root/init"
 install -m 0755 "$here/udhcpc.script" "$root/etc/udhcpc.script"
 
+# Minimal passwd/group so dropbear can resolve root.
+mkdir -p "$root/root/.ssh"
+chmod 700 "$root/root" "$root/root/.ssh"
+cat > "$root/etc/passwd" <<'PWD'
+root::0:0:root:/root:/bin/sh
+PWD
+cat > "$root/etc/group" <<'GRP'
+root:x:0:
+GRP
+chmod 644 "$root/etc/passwd" "$root/etc/group"
+
+# Install SSH public keys the dev kernel will accept. Priority:
+#   1. $here/authorized_keys        (committed or dropped in locally)
+#   2. $AUTHORIZED_KEYS env var     (CI injects from secret / for local builds)
+#   3. ~/.ssh/*.pub on the build host (interactive fallback for a dev run)
+# If all three are empty, the image boots but SSH will reject every login
+# until someone pushes a key via the staging flow.
+dst_keys="$root/root/.ssh/authorized_keys"
+: > "$dst_keys"
+chmod 600 "$dst_keys"
+if [ -s "$here/authorized_keys" ]; then
+  cat "$here/authorized_keys" >> "$dst_keys"
+  echo "authorized_keys: using $here/authorized_keys"
+elif [ -n "${AUTHORIZED_KEYS:-}" ]; then
+  printf '%s\n' "$AUTHORIZED_KEYS" >> "$dst_keys"
+  echo "authorized_keys: using \$AUTHORIZED_KEYS env ($(wc -l <"$dst_keys") lines)"
+elif ls "$HOME/.ssh"/*.pub >/dev/null 2>&1; then
+  cat "$HOME/.ssh"/*.pub >> "$dst_keys"
+  echo "authorized_keys: using host $HOME/.ssh/*.pub ($(wc -l <"$dst_keys") lines)"
+else
+  echo "authorized_keys: EMPTY — SSH will reject all logins until a key is staged"
+fi
+
 for a in sh ash ifconfig route udhcpc telnetd insmod modprobe lsmod mount \
-         umount mkdir ln cat ls dmesg ping sed awk sleep; do
+         umount mkdir ln cat ls dmesg ping sed awk sleep chmod chown; do
   ln -sf busybox "$root/bin/$a"
 done
 

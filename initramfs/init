@@ -17,7 +17,7 @@ done
 ifconfig lo 127.0.0.1 up
 ifconfig eth0 up
 udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
-    || ifconfig eth0 10.0.0.200 netmask 255.255.255.0
+    || ifconfig eth0 10.0.0.113 netmask 255.255.255.0
 echo "revue-ce4100: eth0 = $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')"
 
 # Boot-success marker (grepped by emu/run_qemu.py and the QEMU CI smoke job).
@@ -26,8 +26,16 @@ echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
 echo "  $(cat /proc/version 2>/dev/null)"
 echo "========================================"
 
-# Interactive console over the network (telnet; swap for dropbear later).
-telnetd -l /bin/sh
+# SSH over the network (dropbear, pubkey-only). Authorized_keys is baked
+# into the image at build time; host keys are generated on first boot.
+mkdir -p /etc/dropbear
+# -R: auto-generate host keys if missing (hostkey -> /etc/dropbear/).
+# -E: log to stderr (-> kernel ring buffer).
+# -s: no password login at all (pubkey only; also matches the build config
+#     which already compiled password auth out, this is belt+braces).
+dropbear -R -E -s 2>/dev/null &
+# Telnet as a backup diagnostic channel on 23 in case SSH fails to come up.
+telnetd -l /bin/sh 2>/dev/null || true
 
 # GPU bring-up hooks, dropped in from powervr_sgx:
 #   /opt/gpu/load.sh  loads pvrsrvkm and uploads the microkernel

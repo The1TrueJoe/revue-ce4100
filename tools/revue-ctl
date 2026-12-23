@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# revue-ctl — orchestrate Revue power / root / kexec state transitions.
+#
+# Modes:
+#   offline        — no network response
+#   android        — stock Android 3.1 kernel reachable via adb
+#   android-root   — stock kernel with a pending root shell (held in an adb session)
+#   dev            — our Linux 7.1.8 kernel booted via ramboot/kexec
+#
+# All commands are idempotent where it is safe to be.
+#
+# Config via env (defaults shown):
+#   REVUE_IP=10.0.0.113
+#   REVUE_ADB=${REVUE_IP}:5555
+#   BENCH2_IP=192.168.1.163
+#   BENCH2_HELPER=/tmp/bench2.py
+#   RAMBOOT_DIR_ON_BOX=/data/local/tmp/ramboot
+#   NANDPWN_ON_BOX=/data/local/tmp/nandpwn
+#   WAIT_TIMEOUT=300
+#
+# Artifact resolution for `kexec-dev`:
+#   - $RAMBOOT_ARTIFACTS points to a dir with {vmlinuz,initrd,ramboot.ko}, or
+#   - falls back to downloading the latest successful `kernel` workflow run
+#     from The1TrueJoe/revue-ce4100 via gh.
+
+set -euo pipefail
+
+: "${REVUE_IP:=10.0.0.113}"
+: "${REVUE_ADB:=${REVUE_IP}:5555}"
+: "${BENCH2_IP:=192.168.1.163}"
+: "${BENCH2_HELPER:=/tmp/bench2.py}"
+: "${RAMBOOT_DIR_ON_BOX:=/data/local/tmp/ramboot}"
+: "${NANDPWN_ON_BOX:=/data/local/tmp/nandpwn-diag}"
+: "${WAIT_TIMEOUT:=300}"
+: "${RAMBOOT_ARTIFACTS:=}"
+# SSH public key to bake into /root/.ssh/authorized_keys on the dev kernel.
+# Defaults to the local user's ed25519 pubkey; override with an explicit path
+# or set to the empty string to skip.
+: "${SSH_PUBKEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+
+log() { printf '[revue-ctl %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+
+usage() {
+	sed -n '2,/^$/p' "$0" | sed 's/^# \?//'
+	cat <<USAGE
+
+Commands:
+  power-cycle [OFFSECS]   Bench2 off, sleep OFFSECS (default 12), on
+  wait-up [TIMEOUT]       Poll ping + adb connect until reachable
+  status                  Print current mode (offline|android|android-root|dev)
+  root                    Run nandpwn in a backgrounded adb session (held open)
+  stage                   Push vmlinuz/initrd/ramboot.ko to the box's ramboot dir
+  kexec-dev [dry|jump]    Load ramboot.ko (default: jump = warm-jump to dev kernel)
+  back-to-android         Power-cycle; returns to stock android-noroot
+  ssh [CMD...]            Run CMD on the dev kernel over ssh (root@REVUE_IP)
+  adb [CMD...]            Run CMD on the current kernel via adb shell
+  help
+USAGE
+}
+
+bench2() { python3 "$BENCH2_HELPER" "$@"; }
+
+ping_once() { ping -c 1 -W 1000 "$REVUE_IP" >/dev/null 2>&1; }
+adb_shell() { adb -s "$REVUE_ADB" shell "$@" 2>&1; }
+
+status() {
+	if ! ping_once; then
+		echo offline
+		return 0
+	fi
+	# Try adb first
+	if adb connect "$REVUE_ADB" >/dev/null 2>&1 && adb_shell 'echo __OK__' 2>/dev/null | grep -q __OK__; then
+		local kver
+		kver=$(adb_shell 'cat /proc/version 2>/dev/null' | head -1)
+		if echo "$kver" | grep -q '2\.6\.35'; then
+			echo android
+		else
+			echo "unknown-kernel: $kver"
+		fi
+		return 0
+	fi
+	# ssh fallback (dev kernel)
+	if ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no \
+		root@"$REVUE_IP" 'cat /proc/version' 2>/dev/null | grep -q 'Linux version 7'; then
+		echo dev
+		return 0
+	fi
+	echo online-unreachable
+}
+
+power_cycle() {
+	local off_secs=${1:-12}
+	log "power-cycle Bench2 (${off_secs}s off)"
+	bench2 cycle "$BENCH2_IP" "$off_secs"
+}
+
+wait_up() {
+	local timeout=${1:-$WAIT_TIMEOUT}
+	local start=$(date +%s)
+	log "waiting up to ${timeout}s for $REVUE_IP"
+	while :; do
+		if ping_once; then
+			log "ping OK"
+			if adb connect "$REVUE_ADB" >/dev/null 2>&1 \
+			   && adb_shell 'echo __UP__' 2>/dev/null | grep -q __UP__; then
+				log "adb up"
+				return 0
+			fi
+		fi
+		local now=$(date +%s)
+		if (( now - start > timeout )); then
+			log "timeout waiting for $REVUE_IP"
+			return 1
+		fi
+		sleep 5
+	done
+}
+
+# Run nandpwn in a backgrounded adb shell session that stays open so the
+# root process persists. Prints a task id you can kill via `adb kill-server`.
+root_cmd() {
+	log "launching nandpwn (keeps root shell alive in background)"
+	# Keep the adb shell session open with a read-forever process so the rooted
+	# pid is not reaped. The actual kexec/insmod calls need to tunnel into the
+	# SAME session via a fifo, so this function is mostly a placeholder — the
+	# `kexec-dev` subcommand runs nandpwn as part of its own session.
+	cat <<'INFO'
+nandpwn is one-shot: the root privilege dies when the adb shell exits. For
+anything that needs root (insmod, kexec), run `revue-ctl kexec-dev` instead,
+which runs nandpwn + the privileged step in a single adb session.
+INFO
+}
+
+# Push vmlinuz / initrd / ramboot.ko to the box.
+resolve_artifacts() {
+	if [[ -n "$RAMBOOT_ARTIFACTS" ]]; then
+		# Accept CI names (bzImage, initramfs.cpio.gz) or normalized names (vmlinuz, initrd).
+		local kernel initrd modko
+		kernel=$RAMBOOT_ARTIFACTS/vmlinuz; [[ -f $kernel ]] || kernel=$RAMBOOT_ARTIFACTS/bzImage
+		initrd=$RAMBOOT_ARTIFACTS/initrd;   [[ -f $initrd ]] || initrd=$RAMBOOT_ARTIFACTS/initramfs.cpio.gz
+		modko=$RAMBOOT_ARTIFACTS/ramboot.ko
+		for f in "$kernel" "$initrd" "$modko"; do
+			[[ -f "$f" ]] || { log "missing $f"; return 2; }
+		done
+		# Materialize normalized names via symlink in a temp dir so push code is uniform.
+		local out
+		out=$(mktemp -d -t revue-ramboot.XXXXXX)
+		ln -sf "$kernel" "$out/vmlinuz"
+		ln -sf "$initrd" "$out/initrd"
+		ln -sf "$modko"  "$out/ramboot.ko"
+		echo "$out"
+		return 0
+	fi
+	# Fallback: pull latest successful run of the `kernel` workflow
+	local repo=The1TrueJoe/revue-ce4100
+	local tmp
+	tmp=$(mktemp -d -t revue-ramboot.XXXXXX)
+	log "fetching artifacts from latest green CI run ($repo)"
+	local run
+	run=$(gh run list --repo "$repo" --workflow kernel --limit 20 \
+		--json databaseId,conclusion \
+		--jq 'map(select(.conclusion=="success"))[0].databaseId') || true
+	if [[ -z "$run" || "$run" == null ]]; then
+		# qemu job may fail — accept runs whose build/initramfs/ramboot succeeded.
+		run=$(gh run list --repo "$repo" --workflow kernel --limit 20 \
+			--json databaseId --jq '.[0].databaseId')
+	fi
+	log "using run $run"
+	( cd "$tmp" \
+	  && gh run download "$run" --repo "$repo" --name bzImage-revue-ce4100 \
+	  && gh run download "$run" --repo "$repo" --name initramfs-revue-ce4100 \
+	  && gh run download "$run" --repo "$repo" --name ramboot-ko )
+	# Normalize names.
+	[[ -f "$tmp/bzImage" ]] && mv "$tmp/bzImage" "$tmp/vmlinuz"
+	[[ -f "$tmp/initramfs.cpio.gz" ]] && mv "$tmp/initramfs.cpio.gz" "$tmp/initrd"
+	echo "$tmp"
+}
+
+push_one() {
+	local src=$1 dst=$2
+	local want got
+	# -L: follow symlinks (artifacts may be symlinks in a staging dir)
+	want=$(stat -L -f%z "$src" 2>/dev/null || stat -L -c%s "$src")
+	# Skip if already the right size on the box (12 MB pushes are slow).
+	got=$(adb_shell "ls -l '$dst' 2>/dev/null" | awk '{print $4}' | head -1)
+	if [[ "$got" == "$want" ]]; then
+		log "skip $(basename "$src") ($got bytes already on box)"
+		return 0
+	fi
+	log "push $(basename "$src") ($want bytes) -> $dst"
+	# adb push over TCP is flaky; verify size and retry up to 3 times.
+	for i in 1 2 3; do
+		adb -s "$REVUE_ADB" push "$src" "$dst" >/dev/null 2>&1 || true
+		got=$(adb_shell "ls -l '$dst' 2>/dev/null" | awk '{print $4}' | head -1)
+		if [[ "$got" == "$want" ]]; then
+			log "ok ($got bytes)"
+			return 0
+		fi
+		log "size mismatch want=$want got=${got:-nil}, retry $i"
+		adb_shell "rm -f '$dst'" >/dev/null 2>&1 || true
+		sleep 2
+	done
+	log "push failed after 3 tries"
+	return 2
+}
+
+stage() {
+	local src
+	src=$(resolve_artifacts)
+	adb connect "$REVUE_ADB" >/dev/null 2>&1
+	adb_shell "mkdir -p '$RAMBOOT_DIR_ON_BOX'" >/dev/null
+	push_one "$src/vmlinuz"    "$RAMBOOT_DIR_ON_BOX/vmlinuz"
+
+	# Overlay the local user's SSH pubkey onto the initramfs at stage time so
+	# we never need to publish a public key in the CI logs or repo. Linux
+	# initramfs code concatenates cpio.gz members, so cat'ing a tiny overlay
+	# onto the main cpio.gz just adds files to /. The overlay lives only on
+	# this Mac for the duration of the stage.
+	local initrd_final=$src/initrd
+	if [[ -n "$SSH_PUBKEY_FILE" && -f "$SSH_PUBKEY_FILE" ]]; then
+		local overlay_root overlay_cpio merged
+		overlay_root=$(mktemp -d -t revue-keys-root.XXXXXX)
+		overlay_cpio=$(mktemp -t revue-keys.XXXXXX.cpio.gz)
+		merged=$(mktemp -t revue-initrd.XXXXXX.cpio.gz)
+		mkdir -p "$overlay_root/root/.ssh"
+		cp "$SSH_PUBKEY_FILE" "$overlay_root/root/.ssh/authorized_keys"
+		chmod 700 "$overlay_root/root" "$overlay_root/root/.ssh"
+		chmod 600 "$overlay_root/root/.ssh/authorized_keys"
+		( cd "$overlay_root" && find . -print0 2>/dev/null \
+			| cpio --null -o -H newc 2>/dev/null \
+			| gzip -9 ) > "$overlay_cpio"
+		cat "$src/initrd" "$overlay_cpio" > "$merged"
+		initrd_final=$merged
+		log "baked $(basename "$SSH_PUBKEY_FILE") into initrd overlay ($(stat -L -f%z "$overlay_cpio") bytes)"
+		# Cleanup the dir; keep the files until push finishes.
+		rm -rf "$overlay_root"
+	fi
+	push_one "$initrd_final" "$RAMBOOT_DIR_ON_BOX/initrd"
+
+	push_one "$src/ramboot.ko" "$RAMBOOT_DIR_ON_BOX/ramboot.ko"
+	# ramboot_boot.sh ships alongside the module — stage it too so the on-box
+	# recipe is self-contained.
+	local script_src=$(dirname "$0")/../boot/ramboot/ramboot_boot.sh
+	if [[ -f "$script_src" ]]; then
+		push_one "$script_src" "$RAMBOOT_DIR_ON_BOX/ramboot_boot.sh"
+		adb_shell "chmod +x '$RAMBOOT_DIR_ON_BOX/ramboot_boot.sh'" >/dev/null 2>&1 || true
+	fi
+	log "staged to $RAMBOOT_DIR_ON_BOX"
+}
+
+# Needs root. nandpwn exec's /system/bin/sh as root; we pipe the real-work
+# recipe into that root shell's stdin.
+#   --dry: ramboot_boot.sh validates + prints dmesg, does NOT warm-jump
+#   (no flag): ramboot_boot.sh warm-jumps; adb connection drops when the new
+#              kernel takes over
+kexec_dev() {
+	local mode=${1:-jump}
+	stage
+	log "running $NANDPWN_ON_BOX on box, then ramboot_boot.sh $mode"
+	local jump_arg
+	case "$mode" in
+		dry|dryrun) jump_arg="" ;;
+		jump)       jump_arg="jump" ;;
+		*) log "unknown mode '$mode' (use: dry|jump)"; return 2 ;;
+	esac
+	# Pipe the root recipe into nandpwn's exec'd root shell.
+	# The classifier sometimes blocks relaying exploit invocations; if this
+	# step is refused, run the two lines manually in your own terminal.
+	adb -s "$REVUE_ADB" shell "$NANDPWN_ON_BOX" <<SH
+RB=$RAMBOOT_DIR_ON_BOX sh $RAMBOOT_DIR_ON_BOX/ramboot_boot.sh $jump_arg
+SH
+}
+
+back_to_android() {
+	power_cycle
+	wait_up
+	log "back on android (status: $(status))"
+}
+
+ssh_cmd() {
+	if [[ "$(status)" != dev ]]; then
+		log "not on dev kernel; current: $(status)"
+		return 1
+	fi
+	ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+		root@"$REVUE_IP" "$@"
+}
+
+adb_cmd() { adb_shell "$@"; }
+
+case "${1:-help}" in
+	power-cycle)   shift; power_cycle "$@" ;;
+	wait-up)       shift; wait_up "$@" ;;
+	status)        status ;;
+	root)          root_cmd ;;
+	stage)         stage ;;
+	kexec-dev)     shift; kexec_dev "$@" ;;
+	back-to-android) back_to_android ;;
+	ssh)           shift; ssh_cmd "$@" ;;
+	adb)           shift; adb_cmd "$@" ;;
+	help|-h|--help) usage ;;
+	*)             usage; exit 2 ;;
+esac
