@@ -62,7 +62,9 @@ def build_cmd(a):
     if a.initrd:
         cmd += ["-initrd", a.initrd]
     if a.check:
-        cmd += ["-nographic", "-display", "none", "-serial", "stdio"]
+        # QEMU refuses "-nographic -serial stdio" (both claim stdio); use
+        # "-display none" with explicit "-serial stdio" instead.
+        cmd += ["-display", "none", "-serial", "stdio"]
     else:
         cmd += ["-nographic"]
     return cmd

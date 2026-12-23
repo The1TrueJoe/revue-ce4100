@@ -44,10 +44,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc gcc-multilib make bzip2 cpio gzip curl
+            gcc gcc-multilib make bzip2 cpio gzip curl autoconf \
+            zlib1g-dev
 
       - name: Build initramfs
-        run: sh initramfs/build-initramfs.sh
+        env:
+          GH_OWNER: ${{ github.repository_owner }}
+        run: |
+          # Bake the repo-owner's registered GitHub SSH keys into the image's
+          # /root/.ssh/authorized_keys so pubkey SSH works on the dev kernel.
+          # Using the owner's github.com/USER.keys endpoint keeps this
+          # fork-friendly: each fork's build picks up its own owner's keys.
+          keys=$(curl -fsSL "https://github.com/${GH_OWNER}.keys" || true)
+          if [ -n "$keys" ]; then
+            echo "authorized_keys: using $(printf '%s\n' "$keys" | wc -l) GitHub keys for ${GH_OWNER}"
+          else
+            echo "authorized_keys: no GitHub keys found for ${GH_OWNER} — SSH will reject all logins"
+          fi
+          AUTHORIZED_KEYS="$keys" sh initramfs/build-initramfs.sh
 
       - uses: actions/upload-artifact@v4
         with:
@@ -124,7 +138,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod \
-            make bzip2 cpio gzip curl patch qemu-system-x86
+            make bzip2 cpio gzip curl patch qemu-system-x86 autoconf zlib1g-dev
 
       - name: Build bzImage and modules with powervr_sgx
         env:
@@ -143,7 +157,11 @@ jobs:
       - name: Build initramfs with the modules
         env:
           MODULES_DIR: ${{ github.workspace }}/mods/lib/modules
-        run: sh initramfs/build-initramfs.sh
+          GH_OWNER: ${{ github.repository_owner }}
+        run: |
+          # The owner's GitHub keys, as the initramfs job does.
+          keys=$(curl -fsSL "https://github.com/${GH_OWNER}.keys" || true)
+          AUTHORIZED_KEYS="$keys" sh initramfs/build-initramfs.sh
 
       - name: Stage
         run: |

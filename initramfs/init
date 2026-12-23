@@ -28,20 +28,15 @@ echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
 echo "  $(cat /proc/version 2>/dev/null)"
 echo "========================================"
 
-# SSH over the network (dropbear). Host keys are generated on first boot;
-# root login is passwordless from the LAN since this image lives in RAM and
-# is only ever reachable from a dev host over our wired link.
-mkdir -p /etc/dropbear /root/.ssh
-chmod 700 /root /root/.ssh
-# Put a known-empty authorized_keys so the GPU subagents can add their own
-# with `revue-ctl ssh 'cat >> /root/.ssh/authorized_keys' < ~/.ssh/id_*.pub`.
-: > /root/.ssh/authorized_keys
-chmod 600 /root/.ssh/authorized_keys
-# -R: auto-generate host keys if missing. -B: allow blank root password.
-# -E: log to stderr (kernel ring buffer). -F: run in foreground only if we
-# ever wanted to tail it; the default background is fine here.
-dropbear -R -B -E 2>/dev/null &
-# Keep telnetd around as a backup channel on 23 for if dropbear fails.
+# SSH over the network (dropbear, pubkey-only). Authorized_keys is baked
+# into the image at build time; host keys are generated on first boot.
+mkdir -p /etc/dropbear
+# -R: auto-generate host keys if missing (hostkey -> /etc/dropbear/).
+# -E: log to stderr (-> kernel ring buffer).
+# -s: no password login at all (pubkey only; also matches the build config
+#     which already compiled password auth out, this is belt+braces).
+dropbear -R -E -s 2>/dev/null &
+# Telnet as a backup diagnostic channel on 23 in case SSH fails to come up.
 telnetd -l /bin/sh 2>/dev/null || true
 
 # Optional GPU hooks, for later gates (powervr_sgx's microkernel and a GLES

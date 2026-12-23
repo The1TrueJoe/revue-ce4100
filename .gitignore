@@ -21,3 +21,4 @@ boot/ramboot/*.o
 # python bytecode
 __pycache__/
 *.pyc
+initramfs/authorized_keys
