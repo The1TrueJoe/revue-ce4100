@@ -20,6 +20,19 @@ if [ ! -d "$KSRC" ]; then
 fi
 cd "$KSRC"
 
+# Apply openHC-carried e1000 CE4100 phylink patches. Mainline e1000 can't
+# probe a modern Linux PHY on the CE4100 MDIO bus without them.
+if [ -d "$here/patches" ]; then
+  for p in "$here"/patches/*.patch; do
+    [ -f "$p" ] || continue
+    if ! grep -q "APPLIED: $(basename "$p")" .applied-patches 2>/dev/null; then
+      echo "applying $(basename "$p") ..."
+      patch -p1 -F0 < "$p"
+      echo "APPLIED: $(basename "$p")" >> .applied-patches
+    fi
+  done
+fi
+
 # Optional: drop the GPU driver in as an in-tree DRM driver.
 if [ -n "$DRIVER" ]; then
   mkdir -p drivers/gpu/drm/sgx
