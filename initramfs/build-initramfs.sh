@@ -28,18 +28,54 @@ if [ ! -x "$here/busybox" ]; then
   cd "$here"
 fi
 
+# 1b. Static 32-bit dropbear (SSH). Used instead of telnetd for the dev shell.
+DBVER="${DBVER:-2022.83}"
+if [ ! -x "$here/dropbear" ]; then
+  [ -d "dropbear-$DBVER" ] || {
+    curl -fLO "https://matt.ucc.asn.au/dropbear/releases/dropbear-$DBVER.tar.bz2"
+    tar xf "dropbear-$DBVER.tar.bz2"
+  }
+  cd "dropbear-$DBVER"
+  # Allow blank-password root login — this image lives only in RAM on a LAN
+  # dev board. Shrink the feature set to what the init needs.
+  sed -i 's|^#define DROPBEAR_SVR_PASSWORD_AUTH .*|#define DROPBEAR_SVR_PASSWORD_AUTH 1|' default_options.h || true
+  cat >> default_options.h <<'OPTS'
+#undef DROPBEAR_SVR_PASSWORD_AUTH
+#define DROPBEAR_SVR_PASSWORD_AUTH 1
+#undef DROPBEAR_SVR_PUBKEY_AUTH
+#define DROPBEAR_SVR_PUBKEY_AUTH 1
+#undef DROPBEAR_SVR_AUTH_PASSWORD_EMPTY
+#define DROPBEAR_SVR_AUTH_PASSWORD_EMPTY 1
+OPTS
+  CC="gcc -m32" LDFLAGS="-static" ./configure --host=i686-linux --disable-zlib --disable-syslog
+  make CC="gcc -m32" LDFLAGS="-static" -j"$JOBS" PROGRAMS="dropbear dbclient dropbearkey scp"
+  cp dropbear "$here/dropbear"
+  cd "$here"
+fi
+
 # 2. Root layout.
 rm -rf "$root"
 mkdir -p "$root"/bin "$root"/sbin "$root"/etc "$root"/proc "$root"/sys \
          "$root"/dev "$root"/lib/modules "$root"/lib/firmware "$root"/opt/gpu
 cp "$here/busybox" "$root/bin/busybox"
+install -m 0755 "$here/dropbear" "$root/bin/dropbear"
 install -m 0755 "$here/init" "$root/init"
 install -m 0755 "$here/udhcpc.script" "$root/etc/udhcpc.script"
+
+# Minimal passwd/group so dropbear can resolve root.
+mkdir -p "$root/root"
+cat > "$root/etc/passwd" <<'PWD'
+root::0:0:root:/root:/bin/sh
+PWD
+cat > "$root/etc/group" <<'GRP'
+root:x:0:
+GRP
+chmod 644 "$root/etc/passwd" "$root/etc/group"
 
 # The SGX535 board plan also needs lspci, modinfo, grep, tail, wc and uname.
 for a in sh ash ifconfig route udhcpc telnetd insmod modprobe lsmod rmmod \
          modinfo lspci mount umount mkdir ln cat ls dmesg ping sed awk sleep \
-         grep tail wc uname; do
+         chmod chown grep tail wc uname; do
   ln -sf busybox "$root/bin/$a"
 done
 
