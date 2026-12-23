@@ -33,6 +33,10 @@ set -euo pipefail
 : "${NANDPWN_ON_BOX:=/data/local/tmp/nandpwn-diag}"
 : "${WAIT_TIMEOUT:=300}"
 : "${RAMBOOT_ARTIFACTS:=}"
+# SSH public key to bake into /root/.ssh/authorized_keys on the dev kernel.
+# Defaults to the local user's ed25519 pubkey; override with an explicit path
+# or set to the empty string to skip.
+: "${SSH_PUBKEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
 
 log() { printf '[revue-ctl %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 
@@ -206,7 +210,33 @@ stage() {
 	adb connect "$REVUE_ADB" >/dev/null 2>&1
 	adb_shell "mkdir -p '$RAMBOOT_DIR_ON_BOX'" >/dev/null
 	push_one "$src/vmlinuz"    "$RAMBOOT_DIR_ON_BOX/vmlinuz"
-	push_one "$src/initrd"     "$RAMBOOT_DIR_ON_BOX/initrd"
+
+	# Overlay the local user's SSH pubkey onto the initramfs at stage time so
+	# we never need to publish a public key in the CI logs or repo. Linux
+	# initramfs code concatenates cpio.gz members, so cat'ing a tiny overlay
+	# onto the main cpio.gz just adds files to /. The overlay lives only on
+	# this Mac for the duration of the stage.
+	local initrd_final=$src/initrd
+	if [[ -n "$SSH_PUBKEY_FILE" && -f "$SSH_PUBKEY_FILE" ]]; then
+		local overlay_root overlay_cpio merged
+		overlay_root=$(mktemp -d -t revue-keys-root.XXXXXX)
+		overlay_cpio=$(mktemp -t revue-keys.XXXXXX.cpio.gz)
+		merged=$(mktemp -t revue-initrd.XXXXXX.cpio.gz)
+		mkdir -p "$overlay_root/root/.ssh"
+		cp "$SSH_PUBKEY_FILE" "$overlay_root/root/.ssh/authorized_keys"
+		chmod 700 "$overlay_root/root" "$overlay_root/root/.ssh"
+		chmod 600 "$overlay_root/root/.ssh/authorized_keys"
+		( cd "$overlay_root" && find . -print0 2>/dev/null \
+			| cpio --null -o -H newc 2>/dev/null \
+			| gzip -9 ) > "$overlay_cpio"
+		cat "$src/initrd" "$overlay_cpio" > "$merged"
+		initrd_final=$merged
+		log "baked $(basename "$SSH_PUBKEY_FILE") into initrd overlay ($(stat -L -f%z "$overlay_cpio") bytes)"
+		# Cleanup the dir; keep the files until push finishes.
+		rm -rf "$overlay_root"
+	fi
+	push_one "$initrd_final" "$RAMBOOT_DIR_ON_BOX/initrd"
+
 	push_one "$src/ramboot.ko" "$RAMBOOT_DIR_ON_BOX/ramboot.ko"
 	# ramboot_boot.sh ships alongside the module — stage it too so the on-box
 	# recipe is self-contained.
