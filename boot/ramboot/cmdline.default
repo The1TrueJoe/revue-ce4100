@@ -1,0 +1,1 @@
+console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 netconsole=6666@10.0.0.113/eth0,6666@10.0.0.111/4c:20:b8:a7:ea:59 no_timer_check nokaslr reboot=k debug ignore_loglevel

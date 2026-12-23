@@ -37,6 +37,13 @@ set -euo pipefail
 # Defaults to the local user's ed25519 pubkey; override with an explicit path
 # or set to the empty string to skip.
 : "${SSH_PUBKEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+# Kernel cmdline file to stage next to vmlinuz. The default lives in the repo
+# and configures serial earlyprintk + netconsole to the bench Mac at
+# 10.0.0.111 (MAC 4c:20:b8:a7:ea:59). Override with an explicit path, or set
+# to the empty string to let ramboot.ko use its compiled-in default.
+: "${CMDLINE_FILE:=$(dirname "$0")/../boot/ramboot/cmdline.default}"
+# UDP port the dev kernel's netconsole sends on. `revue-ctl listen` listens.
+: "${NETCON_PORT:=6666}"
 
 log() { printf '[revue-ctl %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 
@@ -54,6 +61,7 @@ Commands:
   back-to-android         Power-cycle; returns to stock android-noroot
   ssh [CMD...]            Run CMD on the dev kernel over ssh (root@REVUE_IP)
   adb [CMD...]            Run CMD on the current kernel via adb shell
+  listen                  tcpdump UDP:${NETCON_PORT} — shows netconsole output from the dev kernel
   help
 USAGE
 }
@@ -245,7 +253,27 @@ stage() {
 		push_one "$script_src" "$RAMBOOT_DIR_ON_BOX/ramboot_boot.sh"
 		adb_shell "chmod +x '$RAMBOOT_DIR_ON_BOX/ramboot_boot.sh'" >/dev/null 2>&1 || true
 	fi
+	# Stage a kernel cmdline file so the dev kernel comes up with netconsole
+	# pointed at this Mac. Without it, ramboot.ko falls back to the compiled-in
+	# default which has no netconsole and no earlyprintk.
+	if [[ -n "$CMDLINE_FILE" && -f "$CMDLINE_FILE" ]]; then
+		push_one "$CMDLINE_FILE" "$RAMBOOT_DIR_ON_BOX/cmdline"
+	fi
 	log "staged to $RAMBOOT_DIR_ON_BOX"
+}
+
+# Listen for UDP netconsole output from the dev kernel. Must run before the
+# jump and keep running — ctrl-c to stop. Uses nc on BSD macOS.
+listen_cmd() {
+	log "listening for netconsole UDP on :$NETCON_PORT (ctrl-c to stop)"
+	# -u UDP, -l listen, -k keep listening on new packets, -v verbose
+	# Mac's nc differs from GNU — -k behaves differently; fall through to
+	# a simple while loop if the first form exits immediately.
+	if ! nc -u -l "$NETCON_PORT"; then
+		# Fallback: tcpdump on the port
+		log "nc failed; falling back to tcpdump (needs sudo)"
+		sudo tcpdump -i en0 -A -nn "udp port $NETCON_PORT"
+	fi
 }
 
 # Needs root. nandpwn exec's /system/bin/sh as root; we pipe the real-work
@@ -298,6 +326,7 @@ case "${1:-help}" in
 	back-to-android) back_to_android ;;
 	ssh)           shift; ssh_cmd "$@" ;;
 	adb)           shift; adb_cmd "$@" ;;
+	listen)        listen_cmd ;;
 	help|-h|--help) usage ;;
 	*)             usage; exit 2 ;;
 esac

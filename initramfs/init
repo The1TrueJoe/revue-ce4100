@@ -3,39 +3,85 @@
 # Priority is a network console over the wired e1000 NIC, then GPU bring-up.
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
 
+# Everything we say here goes to /dev/kmsg so it also rides netconsole out over
+# UDP, so we can see userspace progress on boxes with no serial console.
+kmsg() {
+    echo "[init] $*" > /dev/kmsg 2>/dev/null
+    echo "[init] $*"
+}
+
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts none /dev/pts
+# netconsole_setup writes to /sys/kernel/config.
+mount -t configfs none /sys/kernel/config 2>/dev/null || true
+
+kmsg "init: mounts done"
 
 # Load any modules shipped in the image (GPU driver, wifi, ...).
 for m in /lib/modules/*.ko; do
-    [ -e "$m" ] && insmod "$m" 2>/dev/null
+    [ -e "$m" ] && kmsg "insmod $(basename "$m")" && insmod "$m" 2>/dev/null
 done
 
-# Wired NIC first: Intel CE4100 GbE (e1000). DHCP, static fallback.
+kmsg "lspci:"
+lspci -k 2>/dev/null | sed 's/^/[pci] /' > /dev/kmsg 2>/dev/null || true
+kmsg "interfaces before up:"
+ip -o link 2>/dev/null | sed 's/^/[link] /' > /dev/kmsg 2>/dev/null || \
+    ifconfig -a 2>/dev/null | sed 's/^/[ifc] /' > /dev/kmsg 2>/dev/null
+
+# Wired NIC first: Intel CE4100 GbE. DHCP, static fallback.
 ifconfig lo 127.0.0.1 up
-ifconfig eth0 up
+ifconfig eth0 up 2>/dev/null
+# Give the link a second to come up before we try DHCP.
+sleep 1
 udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
-    || ifconfig eth0 10.0.0.113 netmask 255.255.255.0
-echo "revue-ce4100: eth0 = $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')"
+    || ifconfig eth0 10.0.0.113 netmask 255.255.255.0 2>/dev/null
+IP=$(ifconfig eth0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
+kmsg "eth0 ip=${IP:-NONE}"
+
+# Runtime netconsole target: send everything on /dev/kmsg to the dev host over
+# UDP. Belt+braces with the kernel cmdline netconsole= (which runs earlier but
+# relies on the e1000 driver being bound by that point).
+#
+# TARGET_IP / TARGET_MAC can be overridden at build time via environment, but
+# default to the known bench Mac on this LAN so a fresh clone Just Works.
+NETCON_TGT_IP=${NETCON_TGT_IP:-10.0.0.111}
+NETCON_TGT_MAC=${NETCON_TGT_MAC:-4c:20:b8:a7:ea:59}
+NETCON_PORT=${NETCON_PORT:-6666}
+if [ -d /sys/kernel/config/netconsole ] && [ -n "$IP" ]; then
+    T=/sys/kernel/config/netconsole/t1
+    mkdir -p "$T" 2>/dev/null && {
+        echo eth0            > "$T/dev_name"      2>/dev/null
+        echo "$NETCON_PORT"  > "$T/local_port"    2>/dev/null
+        echo "$IP"           > "$T/local_ip"      2>/dev/null
+        echo "$NETCON_PORT"  > "$T/remote_port"   2>/dev/null
+        echo "$NETCON_TGT_IP"  > "$T/remote_ip"   2>/dev/null
+        echo "$NETCON_TGT_MAC" > "$T/remote_mac"  2>/dev/null
+        echo 1               > "$T/enabled"       2>/dev/null \
+            && kmsg "netconsole runtime target ${NETCON_TGT_IP}:${NETCON_PORT} enabled" \
+            || kmsg "netconsole runtime enable failed"
+    }
+else
+    kmsg "netconsole configfs missing or no eth0 ip; using cmdline target only"
+fi
 
 # Boot-success marker (grepped by emu/run_qemu.py and the QEMU CI smoke job).
-echo "========================================"
-echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
-echo "  $(cat /proc/version 2>/dev/null)"
-echo "========================================"
+kmsg "========================================"
+kmsg "REVUE-CE4100 RAMBOOT USERSPACE OK"
+kmsg "  $(cat /proc/version 2>/dev/null)"
+kmsg "========================================"
 
 # SSH over the network (dropbear, pubkey-only). Authorized_keys is baked
 # into the image at build time; host keys are generated on first boot.
 mkdir -p /etc/dropbear
-# -R: auto-generate host keys if missing (hostkey -> /etc/dropbear/).
-# -E: log to stderr (-> kernel ring buffer).
-# -s: no password login at all (pubkey only; also matches the build config
-#     which already compiled password auth out, this is belt+braces).
-dropbear -R -E -s 2>/dev/null &
+# -R auto-generate host keys. -E log to stderr (-> kmsg). -s pubkey only.
+# NOT backgrounded with 2>/dev/null so if dropbear bails on this hardware we
+# see the error on netconsole.
+dropbear -R -E -s 2>&1 | sed 's/^/[dropbear] /' > /dev/kmsg 2>/dev/null &
 # Telnet as a backup diagnostic channel on 23 in case SSH fails to come up.
 telnetd -l /bin/sh 2>/dev/null || true
+kmsg "dropbear + telnetd started"
 
 # GPU bring-up hooks, dropped in from powervr_sgx:
 #   /opt/gpu/load.sh  loads pvrsrvkm and uploads the microkernel
@@ -43,4 +89,5 @@ telnetd -l /bin/sh 2>/dev/null || true
 [ -x /opt/gpu/load.sh ] && /opt/gpu/load.sh
 [ -x /opt/gpu/smoke ]   && /opt/gpu/smoke
 
+kmsg "init done, exec /bin/sh"
 exec /bin/sh
