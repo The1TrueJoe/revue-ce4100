@@ -44,6 +44,40 @@ jobs:
           path: System.map
           if-no-files-found: error
 
+  # Same kernel with patch 0012's UART markers on ('a'..'d' on UART0 at
+  # 0xdffe0200). Real Revue only: the LSR poll hangs anywhere else.
+  build-probe:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod
+
+      - name: Build probe bzImage
+        env:
+          TARGETS: bzImage
+          KCFLAGS: -Wno-error
+          REVUE_PROBE: 1
+        run: |
+          sh kernel/build.sh
+          grep -x CONFIG_REVUE_EARLY_UART_PROBE=y linux-*/.config
+
+      - name: Stage artifact
+        run: |
+          mkdir probe
+          cp linux-*/arch/x86/boot/bzImage probe/bzImage
+          cp linux-*/System.map probe/System.map
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bzImage-revue-ce4100-probe
+          path: probe/
+          if-no-files-found: error
+
   initramfs:
     runs-on: ubuntu-latest
     steps:

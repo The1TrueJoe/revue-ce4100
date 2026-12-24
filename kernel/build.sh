@@ -62,6 +62,12 @@ export KCFLAGS="${KCFLAGS:-} -fcommon"
 
 make ARCH=x86 i386_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$here/revue_ce4100.config"
+# REVUE_PROBE=1: hardware-only bisect build (patch 0012). Spins forever on
+# a box without the CE4100 UART, so never use it for QEMU.
+if [ "${REVUE_PROBE:-0}" = 1 ]; then
+  echo "CONFIG_REVUE_EARLY_UART_PROBE=y" > probe.config
+  ./scripts/kconfig/merge_config.sh -m .config probe.config
+fi
 make ARCH=x86 olddefconfig
 
 # Log the console/early/printk-relevant bits of the final .config so a
