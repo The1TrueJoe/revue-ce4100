@@ -31,15 +31,21 @@ jobs:
       # layout, CET notes and the code at the first fault.
       - name: Image layout diagnostics
         run: |
-          cd linux-*
+          cd linux-*/
           gcc --version | head -1; ld --version | head -1
           readelf -lW vmlinux
           readelf -SW vmlinux
           readelf -nW vmlinux | head -40 || true
-          echo "endbr32 in vmlinux: $(objdump -d vmlinux | grep -c endbr32 || true)"
           a=$(awk '$3=="console_unlock"{print $1}' System.map)
           objdump -d vmlinux --start-address=0x$(printf %x $((0x$a + 0x180))) \
             --stop-address=0x$(printf %x $((0x$a + 0x1d0)))
+          # File contents at these link addresses, to compare with the
+          # QEMU stall dump of the same addresses in memory.
+          for s in early_serial_console early_console console_drivers; do
+            a=$(awk -v s=$s '$3==s{print $1}' System.map)
+            echo "== $s @ $a"
+            objdump -s --start-address=0x$a --stop-address=0x$(printf %x $((0x$a + 0x40))) vmlinux | tail -n +5
+          done
 
       - name: Stage artifact
         run: |

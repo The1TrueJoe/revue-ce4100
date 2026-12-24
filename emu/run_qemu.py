@@ -112,6 +112,44 @@ def load_text_symbols(system_map):
     return syms
 
 
+def symbol_address(system_map, name):
+    with open(system_map) as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 3 and parts[2] == name:
+                return int(parts[0], 16)
+    return None
+
+
+# Console state at a stall: the pointer variables, and what they point at.
+DUMP_STRUCTS = ["early_serial_console"]
+DUMP_POINTERS = ["early_console", "console_drivers"]
+
+
+def report_console_state(a):
+    cmds = []
+    ptrs = {}
+    for name in DUMP_STRUCTS + DUMP_POINTERS:
+        addr = symbol_address(a.system_map, name)
+        if addr is not None:
+            cmds.append(f"x/16xw 0x{addr:08x}")
+            if name in DUMP_POINTERS:
+                ptrs[name] = addr
+    if not cmds:
+        return
+    print(f"[run_qemu] console state: {DUMP_STRUCTS + DUMP_POINTERS}", flush=True)
+    text = monitor_dump(a.monitor, cmds)
+    print(text, flush=True)
+    follow = []
+    for name, addr in ptrs.items():
+        m = re.search(rf"^{addr:08x}:\s+0x([0-9a-f]{{8}})", text, re.M)
+        if m and int(m.group(1), 16) >= 0xc0000000:
+            follow.append(f"x/16xw 0x{m.group(1)}")
+            print(f"[run_qemu] {name} = 0x{m.group(1)}", flush=True)
+    if follow:
+        print(monitor_dump(a.monitor, follow), flush=True)
+
+
 def lookup_symbol(syms, addr):
     if not syms or not syms[0][0] <= addr <= syms[-1][0] + 0x10000:
         return None
@@ -132,6 +170,7 @@ def report_stall(a):
     print(text, flush=True)
     if not syms:
         return
+    report_console_state(a)
     m = re.search(r"EIP=([0-9a-fA-F]{8})", text)
     if m:
         eip = int(m.group(1), 16)
