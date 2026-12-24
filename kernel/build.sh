@@ -57,6 +57,13 @@ export KCFLAGS="${KCFLAGS:-} -fcommon"
 make ARCH=x86 HOSTCFLAGS="$HOSTCFLAGS_318" i386_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$here/revue_ce4100.config"
 make ARCH=x86 HOSTCFLAGS="$HOSTCFLAGS_318" olddefconfig
+
+# Log the console/early/printk-relevant bits of the final .config so a
+# silent QEMU boot is diagnosable from the build log alone.
+echo "=== effective .config (console/early/printk/cmdline) ==="
+grep -E "^(# )?CONFIG_(SERIAL_8250|SERIAL_EARLYCON|SERIAL_CORE|EARLY_PRINTK|PRINTK|CMDLINE|VT_CONSOLE|CONSOLE_POLL|EARLYCON)\b" .config || true
+echo "=== end ==="
+
 make ARCH=x86 HOSTCFLAGS="$HOSTCFLAGS_318" -j"$JOBS" $TARGETS
 
 echo "built: $PWD/arch/x86/boot/bzImage"
