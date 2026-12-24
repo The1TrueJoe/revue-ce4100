@@ -141,6 +141,55 @@ jobs:
             --kernel bzImage --initrd initramfs.cpio.gz \
             --system-map System.map
 
+  # Toolchain experiment: the same tree built with the toolchain era 4.14
+  # was maintained on (Debian buster: gcc-8.3, binutils 2.31), booted in
+  # QEMU. Uploads its bzImage so a QEMU pass can go straight to hardware.
+  qemu-gcc8:
+    needs: [initramfs]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build bzImage in debian:buster
+        run: |
+          docker run --rm -v "$PWD":/w -w /w debian:buster bash -ec '
+            echo "deb http://archive.debian.org/debian buster main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false update
+            apt-get install -y --no-install-recommends \
+              gcc gcc-multilib make bison flex bc libelf-dev libssl-dev \
+              xz-utils curl ca-certificates patch kmod python3 binutils
+            gcc --version | head -1; ld --version | head -1
+            TARGETS=bzImage KCFLAGS=-Wno-error sh kernel/build.sh
+            mkdir -p gcc8
+            cp linux-*/arch/x86/boot/bzImage linux-*/System.map gcc8/
+            cp linux-*/.config gcc8/kernel.config
+            readelf -lW linux-*/vmlinux
+            chown -R '"$(id -u):$(id -g)"' .
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bzImage-revue-ce4100-gcc8
+          path: gcc8/
+          if-no-files-found: error
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: initramfs-revue-ce4100
+
+      - name: QEMU boot smoke test (gcc-8)
+        run: |
+          python3 emu/run_qemu.py --check --timeout 120 \
+            --kernel gcc8/bzImage --initrd initramfs.cpio.gz \
+            --system-map gcc8/System.map
+
   initramfs:
     runs-on: ubuntu-latest
     steps:
