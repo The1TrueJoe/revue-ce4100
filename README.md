@@ -16,7 +16,8 @@ is dropped in as an in-tree DRM driver at build time.
 | Arch | i686. The mainline CE4100 platform (`X86_INTEL_CE`) is `X86_32` only. |
 | GPU | PowerVR SGX535, DDK 1.6.16.4117, i386 userspace (runs natively) |
 | Stock | Google TV 3.2 (KA2X-20121009), kernel 2.6.35.14, Android/Bionic |
-| RAM | 667 MB |
+| CPU | One core, one thread (no HT; the DT has only `cpu@0`). |
+| RAM | 1 GB, of which Linux gets 664 MB. e820 reserves 0x29800000-0x3fffffff, the stock firmware's media carve-out; we leave it alone, so the GPU's memory comes out of the 664 MB. |
 | NIC | Wired Intel CE4100 GbE, PCI `8086:2e6e`, mainline `e1000` (`e1000_ce4100`). Plus onboard Atheros AR9271 USB wifi (`13d3:3327`). |
 
 ## Why RAM boot, not flash
