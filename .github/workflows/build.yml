@@ -30,6 +30,7 @@ jobs:
         run: |
           cp linux-*/arch/x86/boot/bzImage bzImage
           cp linux-*/System.map System.map
+          cp linux-*/.config kernel.config
 
       - uses: actions/upload-artifact@v4
         with:
@@ -41,7 +42,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: system-map-revue-ce4100
-          path: System.map
+          path: |
+            System.map
+            kernel.config
           if-no-files-found: error
 
   # Same kernel with patch 0012's UART markers on ('a'..'d' on UART0 at
@@ -71,6 +74,7 @@ jobs:
           mkdir probe
           cp linux-*/arch/x86/boot/bzImage probe/bzImage
           cp linux-*/System.map probe/System.map
+          cp linux-*/.config probe/kernel.config
 
       - uses: actions/upload-artifact@v4
         with:

@@ -4,60 +4,59 @@ Subject: [PATCH] x86: Revue CE4100 early-boot UART probe markers (opt-in)
 When the stock-side chain on the Revue hands off cleanly to a replacement
 kernel (subarch=4, SETUP_DTB, correct load addresses, decoded cmdline)
 but the box then goes dead silent - no UART, no netconsole, no ARP -
-we have no way to tell whether the decompressor started, whether
-extract_kernel returned, or whether the decompressed kernel entry was
-reached at all.
+nothing says how far the new kernel got.
 
-This adds four hard-wired MMIO writes to the Revue's UART0 (0xdffe0200,
-stride 4, THRE at 0xdffe0214 bit 0x20) at those four boundary points.
-Each writes a single character ('a'..'d') and polls THRE first so the
-previous byte has drained. All register trashing is harmless: at every
-site %eax and %edx are either dead or about to be reloaded.
+This writes one character to the Revue's UART0 (0xdffe0200, stride 4,
+THRE at 0xdffe0214 bit 0x20) at six points, polling THRE first:
 
-  a  arch/x86/boot/compressed/head_32.S startup_32, after segment reload
-  b  same file, immediately before `call extract_kernel`
-  c  same file, immediately after extract_kernel returns
-  d  arch/x86/kernel/head_32.S startup_32 entry
+  a  compressed/head_32.S startup_32, after the segment reload
+  b  same file, immediately before call extract_kernel
+  c  same file, after extract_kernel returns, before the jump
+  d  kernel/head_32.S startup_32 entry (paging off)
+  e  kernel/head_32.S right after CR0.PG is set
+  f  head32.c i386_start_kernel entry
 
-The probe is gated by CONFIG_REVUE_EARLY_UART_PROBE, default N. The LSR
-poll spins forever when the MMIO is absent (QEMU -M pc), so the symbol
-is deliberately not reachable from any default config - only Revue
-hardware builds should enable it.
+a-d run with paging off and use the physical address. For e and f,
+head_32.S plants one 4 MB uncached PSE entry in initial_page_table that
+maps VA 0xdfc00000 to PA 0xdfc00000 and sets CR4.PSE. That PDE lies
+outside what mk_early_pgtbl_32 maps (identity low memory plus the
+kernel image at PAGE_OFFSET). i386_start_kernel waits for TEMT after
+'f', clears the PDE and reloads CR3, before setup_arch builds the real
+lowmem mapping that covers that VA.
 
-Not covered here: points after paging is enabled. Phys 0xdffe0200 is not
-in the kernel linear map at head_32.S's cr0 PG flip or at
-i386_start_kernel entry, so emitting markers there needs a 4 MB PSE
-identity map planted in initial_page_table before cr0 is loaded, or a
-set_fixmap_offset_nocache after early_ioremap_init. Follow-up.
+Gated by CONFIG_REVUE_EARLY_UART_PROBE, default N, non-PAE only. The
+LSR poll spins forever when the UART is absent (QEMU -M pc), so only
+Revue hardware builds should enable it.
 
 --- a/arch/x86/Kconfig.debug
 +++ b/arch/x86/Kconfig.debug
-@@ -3,6 +3,19 @@ menu "Kernel hacking"
+@@ -4,6 +4,19 @@
  config TRACE_IRQFLAGS_SUPPORT
  	def_bool y
-
+ 
 +config REVUE_EARLY_UART_PROBE
 +	bool "Revue CE4100 early-boot UART probe markers"
-+	depends on X86_32 && X86_INTEL_CE
++	depends on X86_32 && X86_INTEL_CE && !X86_PAE
 +	default n
 +	---help---
-+	  Emit single-byte markers ('a'..'d') to the Revue CE4100 UART0
-+	  (MMIO 0xdffe0200, stride 4, THRE at 0xdffe0214) at four
-+	  pre-kernel-main points, so a silent handoff from the stock
++	  Emit single-byte markers ('a'..'f') to the Revue CE4100 UART0
++	  (MMIO 0xdffe0200, stride 4, THRE at 0xdffe0214) at six
++	  pre-start_kernel points, so a silent handoff from the stock
 +	  2.6.35 kernel via ramboot can be bisected on real hardware.
 +	  The LSR poll spins forever when the UART is absent, so leave
 +	  this off for QEMU and for any non-Revue build.
 +
 +
  source "lib/Kconfig.debug"
-
+ 
  config EARLY_PRINTK_USB
 --- a/arch/x86/boot/compressed/head_32.S
 +++ b/arch/x86/boot/compressed/head_32.S
-@@ -79,6 +79,20 @@ ENTRY(startup_32)
+@@ -79,6 +79,20 @@
+ 	movl	%eax, %gs
  	movl	%eax, %ss
  1:
-
++
 +#ifdef CONFIG_REVUE_EARLY_UART_PROBE
 +	/*
 +	 * Revue probe 'a': compressed startup_32 reached. No stack yet
@@ -71,11 +70,10 @@ set_fixmap_offset_nocache after early_ioremap_init. Follow-up.
 +	movl	$'a', %eax
 +	movl	%eax, 0xdffe0200
 +#endif
-+
+ 
  /*
   * Calculate the delta between where we were compiled to run
-  * at and where we were actually loaded at.  This can only be done
-@@ -253,6 +267,15 @@ preferred_addr:
+@@ -253,6 +267,15 @@
  	leal	boot_heap(%ebx), %eax
  	pushl	%eax		/* heap area */
  	pushl	%esi		/* real mode pointer */
@@ -90,8 +88,8 @@ set_fixmap_offset_nocache after early_ioremap_init. Follow-up.
 +#endif
  	call	extract_kernel	/* returns kernel location in %eax */
  	addl	$24, %esp
-
-@@ -260,6 +283,15 @@ preferred_addr:
+ 
+@@ -260,6 +283,15 @@
   * Jump to the extracted kernel.
   */
  	xorl	%ebx, %ebx
@@ -105,7 +103,7 @@ set_fixmap_offset_nocache after early_ioremap_init. Follow-up.
 +	movl	%eax, 0xdffe0200
 +#endif
  	jmp	*%eax
-
+ 
  #ifdef CONFIG_EFI_STUB
 --- a/arch/x86/kernel/head_32.S
 +++ b/arch/x86/kernel/head_32.S
@@ -130,3 +128,70 @@ set_fixmap_offset_nocache after early_ioremap_init. Follow-up.
  	movl pa(initial_stack),%ecx
  	
  	/* test KEEP_SEGMENTS flag to see if the bootloader is asking
+@@ -283,6 +297,18 @@
+ 
+ .Lenable_paging:
+ 
++#ifdef CONFIG_REVUE_EARLY_UART_PROBE
++	/*
++	 * Revue probe: map VA 0xdfc00000 -> PA 0xdfc00000 as one 4 MB
++	 * uncached PSE page so beacons 'e' and 'f' can reach UART0 with
++	 * paging on. i386_start_kernel removes it after beacon 'f'.
++	 */
++	movl $0xdfc00093, pa(initial_page_table) + (0xdfc00000 >> 22) * 4
++	movl %cr4, %eax
++	orl $X86_CR4_PSE, %eax
++	movl %eax, %cr4
++#endif
++
+ /*
+  * Enable paging
+  */
+@@ -292,6 +318,15 @@
+ 	movl %eax,%cr0		/* ..and set paging (PG) bit */
+ 	ljmp $__BOOT_CS,$1f	/* Clear prefetch and normalize %eip */
+ 1:
++#ifdef CONFIG_REVUE_EARLY_UART_PROBE
++	/* Revue probe 'e': paging on, running at the virtual address */
++	movl	$0xdffe0214, %edx
++8885:	movl	(%edx), %eax
++	testb	$0x20, %al
++	jz	8885b
++	movl	$'e', %eax
++	movl	%eax, 0xdffe0200
++#endif
+ 	/* Shift the stack pointer to a virtual address */
+ 	addl $__PAGE_OFFSET, %esp
+ 
+--- a/arch/x86/kernel/head32.c
++++ b/arch/x86/kernel/head32.c
+@@ -29,8 +29,29 @@
+ 	x86_init.mpparse.setup_ioapic_ids = setup_ioapic_ids_from_mpc;
+ }
+ 
++#ifdef CONFIG_REVUE_EARLY_UART_PROBE
++static void __init revue_probe_beacon(char c)
++{
++	volatile u32 *uart = (volatile u32 *)0xdffe0200;
++	unsigned long cr3;
++
++	while (!(uart[5] & 0x20))	/* LSR.THRE */
++		cpu_relax();
++	uart[0] = c;
++	while (!(uart[5] & 0x40))	/* LSR.TEMT: drained before unmapping */
++		cpu_relax();
++
++	/* Drop head_32.S's temporary identity PDE before real mappings exist */
++	initial_page_table[0xdfc00000UL >> PGDIR_SHIFT] = __pgd(0);
++	asm volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r" (cr3) : : "memory");
++}
++#endif
++
+ asmlinkage __visible void __init i386_start_kernel(void)
+ {
++#ifdef CONFIG_REVUE_EARLY_UART_PROBE
++	revue_probe_beacon('f');
++#endif
+ 	/* Make sure IDT is set up before any exception happens */
+ 	idt_setup_early_handler();
+ 

@@ -73,7 +73,7 @@ make ARCH=x86 olddefconfig
 # Log the console/early/printk-relevant bits of the final .config so a
 # silent QEMU boot is diagnosable from the build log alone.
 echo "=== effective .config (console/early/printk/cmdline) ==="
-grep -E "^(# )?CONFIG_(SERIAL_8250|SERIAL_EARLYCON|SERIAL_CORE|EARLY_PRINTK|PRINTK|CMDLINE|VT_CONSOLE|CONSOLE_POLL|EARLYCON)\b" .config || true
+grep -E "^(# )?CONFIG_(SERIAL_8250|SERIAL_EARLYCON|SERIAL_CORE|EARLY_PRINTK|PRINTK|CMDLINE|VT_CONSOLE|CONSOLE_POLL|EARLYCON|RELOCATABLE|PHYSICAL_START|PHYSICAL_ALIGN|PARAVIRT|HYPERVISOR_GUEST|X86_PAE|HIGHMEM4G|HIGHMEM64G|VMSPLIT_[0-9A-Z_]+|PAGE_OFFSET|X86_INTEL_CE|REVUE_EARLY_UART_PROBE|CC_STACKPROTECTOR[A-Z_]*|RETPOLINE|KERNEL_[A-Z0-9]+)\b" .config || true
 echo "=== end ==="
 
 make ARCH=x86 -j"$JOBS" $TARGETS
