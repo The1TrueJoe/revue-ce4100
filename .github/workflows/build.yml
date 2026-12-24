@@ -80,7 +80,11 @@ jobs:
 
   qemu:
     needs: [build, initramfs]
-    runs-on: ubuntu-latest
+    # Match the kernel-build runner. QEMU 10.2 on ubuntu-24.04 (ubuntu-latest)
+    # has been dead-silent booting the 3.18 bzImage even with the baked cmdline
+    # fully disabled; QEMU 7.2 on 22.04 is much closer to what 3.18 was ever
+    # tested against and is known to boot i386 bzImages from that era.
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
