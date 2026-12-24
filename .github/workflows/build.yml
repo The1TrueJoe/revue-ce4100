@@ -2,15 +2,28 @@ name: kernel
 on:
   push:
   workflow_dispatch:
+    inputs:
+      sgx_ref:
+        description: powervr_sgx ref to build in tree
+        default: dev
+
+env:
+  SGX_REF: ${{ inputs.sgx_ref || 'dev' }}
 
 jobs:
+  # Main kernel: Linux 7.3.3 with powervr_sgx (=m) in tree. Ships the
+  # bzImage, the installed modules (for the initramfs) and an external-module
+  # build tree (kbuild) so the GPU work can rebuild powervr_sgx out of tree.
   build:
-    # ubuntu-22.04 ships gcc-11, which builds 4.14.x cleanly. gcc-12+ on
-    # 24.04 has reintroduced -Werror=array-bounds and friends on some LTS
-    # backports, so pin here until a greener day.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: The1TrueJoe/powervr_sgx
+          ref: ${{ env.SGX_REF }}
+          path: powervr_sgx
 
       - name: Install build deps
         run: |
@@ -18,24 +31,29 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod
 
-      # i686 CE4100 kernel. bzImage only here: it validates the config and
-      # platform selection without the long i386_defconfig module build.
-      - name: Build bzImage
+      - name: Build kernel + modules
         env:
-          TARGETS: bzImage
-          KCFLAGS: -Wno-error
-        run: sh kernel/build.sh
-
-      - name: Stage artifact
+          SGX_DRM: ${{ github.workspace }}/powervr_sgx/drm
+          OUT: ${{ github.workspace }}/out
         run: |
-          cp linux-*/arch/x86/boot/bzImage bzImage
-          cp linux-*/System.map System.map
-          cp linux-*/.config kernel.config
+          echo "powervr_sgx $SGX_REF = $(git -C powervr_sgx rev-parse HEAD)"
+          sh kernel/build.sh
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p art
+          cp linux-*/arch/x86/boot/bzImage art/bzImage
+          cp linux-*/System.map art/System.map
+          cp linux-*/.config art/kernel.config
+          git -C powervr_sgx rev-parse HEAD > art/powervr_sgx.rev
+          tar -C out/modules -czf art/modules.tar.gz lib
+          tar -C out -czf art/kbuild.tar.gz kbuild
+          ls -la art
 
       - uses: actions/upload-artifact@v4
         with:
           name: bzImage-revue-ce4100
-          path: bzImage
+          path: art/bzImage
           if-no-files-found: error
 
       # Resolves a stalled EIP (QEMU smoke, or a hardware probe) to a symbol.
@@ -43,14 +61,32 @@ jobs:
         with:
           name: system-map-revue-ce4100
           path: |
-            System.map
-            kernel.config
+            art/System.map
+            art/kernel.config
+            art/powervr_sgx.rev
           if-no-files-found: error
 
-  # Same kernel with patch 0012's UART markers on ('a'..'d' on UART0 at
-  # 0xdffe0200). Real Revue only: the LSR poll hangs anywhere else.
-  build-probe:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modules-revue-ce4100
+          path: art/modules.tar.gz
+          if-no-files-found: error
+
+      # make -C kbuild ARCH=x86 M=<powervr_sgx>/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX=m modules
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kbuild-revue-ce4100
+          path: art/kbuild.tar.gz
+          if-no-files-found: error
+
+  # Linux 4.14.336: the first kernel to boot on the Revue, kept as a
+  # fallback. With PROBE=1, patch 0012's UART beacons (real Revue only: the
+  # LSR poll hangs anywhere else).
+  build-4_14:
     runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        probe: [0, 1]
     steps:
       - uses: actions/checkout@v4
 
@@ -60,29 +96,29 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod
 
-      - name: Build probe bzImage
+      - name: Build bzImage
         env:
+          KVER: 4.14.336
           TARGETS: bzImage
           KCFLAGS: -Wno-error
-          REVUE_PROBE: 1
-        run: |
-          sh kernel/build.sh
-          grep -x CONFIG_REVUE_EARLY_UART_PROBE=y linux-*/.config
+          REVUE_PROBE: ${{ matrix.probe }}
+        run: sh kernel/build.sh
 
       - name: Stage artifact
         run: |
-          mkdir probe
-          cp linux-*/arch/x86/boot/bzImage probe/bzImage
-          cp linux-*/System.map probe/System.map
-          cp linux-*/.config probe/kernel.config
+          mkdir art
+          cp linux-*/arch/x86/boot/bzImage art/bzImage
+          cp linux-*/System.map art/System.map
+          cp linux-*/.config art/kernel.config
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bzImage-revue-ce4100-probe
-          path: probe/
+          name: ${{ matrix.probe == 1 && 'bzImage-revue-ce4100-probe' || 'bzImage-revue-ce4100-4.14' }}
+          path: art/
           if-no-files-found: error
 
   initramfs:
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,8 +129,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc gcc-multilib make bzip2 cpio gzip curl
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: modules-revue-ce4100
+
       - name: Build initramfs
-        run: sh initramfs/build-initramfs.sh
+        run: |
+          mkdir mods && tar -C mods -xzf modules.tar.gz
+          MODULES_DIR=$PWD/mods/lib/modules sh initramfs/build-initramfs.sh
+          zcat initramfs/initramfs.cpio.gz | cpio -t 2>/dev/null | grep -E "powervr_sgx|modules.dep$" || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -123,16 +166,17 @@ jobs:
           path: boot/ramboot/ramboot.ko
           if-no-files-found: error
 
+  # Hard gate before any hardware attempt: each kernel must boot the
+  # initramfs to its marker on QEMU -M pc. On a stall, run_qemu.py dumps the
+  # CPU registers over the monitor and resolves EIP against System.map.
   qemu:
-    needs: [build, initramfs]
+    needs: [build, build-4_14, initramfs]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
-    # Hard gate: PR #5's hardware trial showed the stock-side chain works,
-    # but the kernel dies silently after the jump. Since the same bzImage
-    # was silent on QEMU -M pc too, we now treat QEMU print as a precondition
-    # for any more hardware attempts. With the retarget to 4.14 LTS this
-    # should pass; keep continue-on-error off so a regression is visible.
-    continue-on-error: false
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [bzImage-revue-ce4100, bzImage-revue-ce4100-4.14]
     steps:
       - uses: actions/checkout@v4
 
@@ -143,19 +187,20 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: bzImage-revue-ce4100
-      - uses: actions/download-artifact@v4
-        with:
-          name: initramfs-revue-ce4100
+          name: ${{ matrix.kernel }}
+          path: k
       - uses: actions/download-artifact@v4
         with:
           name: system-map-revue-ce4100
+          path: map
+      - uses: actions/download-artifact@v4
+        with:
+          name: initramfs-revue-ce4100
 
-      # Boot the kernel + initramfs on emulated i386 and require the
-      # initramfs boot marker. On a stall, run_qemu.py dumps the CPU
-      # registers over the monitor and resolves EIP against System.map.
       - name: QEMU boot smoke test
         run: |
+          map=map/System.map
+          [ -f k/System.map ] && map=k/System.map
           python3 emu/run_qemu.py --check --timeout 120 \
-            --kernel bzImage --initrd initramfs.cpio.gz \
-            --system-map System.map
+            --kernel k/bzImage --initrd initramfs.cpio.gz \
+            --system-map "$map"

@@ -1,58 +1,51 @@
 #!/bin/sh
 # Build the revue-ce4100 i686 kernel. Runs in CI or on a Linux builder, never
-# on the 8 GB Mac. Produces arch/x86/boot/bzImage plus modules.
+# on the 8 GB Mac. Produces arch/x86/boot/bzImage, and with TARGETS including
+# modules, an installed module tree (OUT/modules) and an external-module build
+# tree (OUT/kbuild) for building powervr_sgx out of tree.
 #
-# Linux 4.14.336 (last 4.14 LTS). 3.18 kept miscompiling under GCC 11 and
-# the resulting bzImage booted silently both on QEMU -M pc and on the Revue
-# after a clean ramboot handoff. 4.14 still carries X86_INTEL_CE, the CE4100
-# UART/IO-APIC glue, and the e1000 CE4100 mac_type, so the ramboot target
-# surface is preserved; it also builds clean on modern toolchains.
+#   ./build.sh                          # Linux 7.3.3, the main kernel
+#   KVER=4.14.336 ./build.sh            # the 4.14 fallback (first to boot)
+#   SGX_DRM=/path/to/powervr_sgx/drm ./build.sh   # powervr_sgx in tree (=m)
+#   OUT=/path ./build.sh                # where modules/ and kbuild/ go
 #
-#   KVER=4.14.336 ./build.sh
-#   DRIVER=/path/to/powervr_sgx/kernel ./build.sh   # drop the GPU driver in-tree
+# Carried patches live in patches/<major.minor>/ (patches/7.3, patches/4.14).
 set -eu
 
-KVER="${KVER:-4.14.336}"
+KVER="${KVER:-7.3.3}"
 KSRC="${KSRC:-linux-$KVER}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
-DRIVER="${DRIVER:-}"          # powervr_sgx kernel tree, optional
-TARGETS="${TARGETS:-bzImage modules}"   # CI sets TARGETS=bzImage for a quick config check
+SGX_DRM="${SGX_DRM:-}"
+TARGETS="${TARGETS:-bzImage modules}"
 
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
-
-# Pick the kernel.org v-series folder from the major version.
-case "$KVER" in
-  3.*) KSERIES=v3.x ;;
-  4.*) KSERIES=v4.x ;;
-  5.*) KSERIES=v5.x ;;
-  6.*) KSERIES=v6.x ;;
-  *)   echo "unknown kernel series for $KVER" >&2; exit 1 ;;
-esac
+OUT="${OUT:-$here/../out}"
+series=$(echo "$KVER" | cut -d. -f1-2)
 
 if [ ! -d "$KSRC" ]; then
-  curl -fLO "https://cdn.kernel.org/pub/linux/kernel/$KSERIES/linux-$KVER.tar.xz"
+  curl -fLO "https://cdn.kernel.org/pub/linux/kernel/v${KVER%%.*}.x/linux-$KVER.tar.xz"
   tar xf "linux-$KVER.tar.xz"
 fi
 cd "$KSRC"
 
-# Apply any carried patches (0010-00NN) before the config step.
-if [ -d "$here/patches" ]; then
-  for p in "$here"/patches/*.patch; do
-    [ -f "$p" ] || continue
-    echo "applying $(basename "$p")"
-    patch -p1 -F0 < "$p"
-  done
-fi
+[ -d "$here/patches/$series" ] || { echo "no patches/$series for $KVER" >&2; exit 1; }
+for p in "$here/patches/$series"/*.patch; do
+  [ -f "$p" ] || continue
+  echo "applying $series/$(basename "$p")"
+  patch -p1 -F0 < "$p"
+done
 
-# Optional: drop the GPU driver in as an in-tree DRM driver. Note: powervr_sgx
-# targets modern DRM; 4.14's DRM core may still be too old. See PR description.
-if [ -n "$DRIVER" ]; then
-  mkdir -p drivers/gpu/drm/sgx
-  cp -a "$DRIVER"/. drivers/gpu/drm/sgx/
-  grep -q 'drm/sgx/Kconfig' drivers/gpu/drm/Kconfig || \
-    echo 'source "drivers/gpu/drm/sgx/Kconfig"' >> drivers/gpu/drm/Kconfig
-  grep -q 'drm/sgx/' drivers/gpu/drm/Makefile || \
-    echo 'obj-$(CONFIG_SGX545_CE) += sgx/' >> drivers/gpu/drm/Makefile
+# powervr_sgx as an in-tree DRM driver, the way its own CI does it.
+frags="$here/revue_ce4100.config"
+if [ -n "$SGX_DRM" ]; then
+  rm -rf drivers/gpu/drm/powervr_sgx
+  cp -RL "$SGX_DRM/powervr_sgx" drivers/gpu/drm/powervr_sgx
+  [ -f "$SGX_DRM/ci/compat.sh" ] && sh "$SGX_DRM/ci/compat.sh" "$PWD" "$PWD/drivers/gpu/drm/powervr_sgx"
+  grep -q powervr_sgx drivers/gpu/drm/Kconfig ||
+    printf '\nsource "drivers/gpu/drm/powervr_sgx/Kconfig"\n' >> drivers/gpu/drm/Kconfig
+  grep -q powervr_sgx drivers/gpu/drm/Makefile ||
+    printf '\nobj-$(CONFIG_DRM_POWERVR_SGX) += powervr_sgx/\n' >> drivers/gpu/drm/Makefile
+  frags="$frags $here/revue_ce4100-sgx.config"
 fi
 
 # Never build the kernel with -fcommon: x86's linker script has no
@@ -61,19 +54,27 @@ fi
 # before any console). The bss check after the build enforces this.
 
 make ARCH=x86 i386_defconfig
-./scripts/kconfig/merge_config.sh -m .config "$here/revue_ce4100.config"
-# REVUE_PROBE=1: hardware-only bisect build (patch 0012). Spins forever on
-# a box without the CE4100 UART, so never use it for QEMU.
+./scripts/kconfig/merge_config.sh -m .config $frags
+# REVUE_PROBE=1: hardware-only bisect build (4.14 patch 0012). Spins forever
+# on a box without the CE4100 UART, so never use it for QEMU.
 if [ "${REVUE_PROBE:-0}" = 1 ]; then
+  [ "$series" = 4.14 ] || { echo "REVUE_PROBE needs KVER 4.14.x" >&2; exit 1; }
   echo "CONFIG_REVUE_EARLY_UART_PROBE=y" > probe.config
   ./scripts/kconfig/merge_config.sh -m .config probe.config
 fi
 make ARCH=x86 olddefconfig
 
-# Log the console/early/printk-relevant bits of the final .config so a
-# silent QEMU boot is diagnosable from the build log alone.
-echo "=== effective .config (console/early/printk/cmdline) ==="
-grep -E "^(# )?CONFIG_(SERIAL_8250|SERIAL_EARLYCON|SERIAL_CORE|EARLY_PRINTK|PRINTK|CMDLINE|VT_CONSOLE|CONSOLE_POLL|EARLYCON|RELOCATABLE|RANDOMIZE_BASE|PHYSICAL_START|PHYSICAL_ALIGN|PARAVIRT|HYPERVISOR_GUEST|X86_PAE|HIGHMEM4G|HIGHMEM64G|VMSPLIT_[0-9A-Z_]+|PAGE_OFFSET|X86_INTEL_CE|REVUE_EARLY_UART_PROBE|CC_STACKPROTECTOR[A-Z_]*|RETPOLINE|KERNEL_[A-Z0-9]+)\b" .config || true
+need="CONFIG_X86_INTEL_CE=y CONFIG_OF=y CONFIG_RELOCATABLE=y CONFIG_MODULES=y CONFIG_MODULE_UNLOAD=y CONFIG_DRM=y CONFIG_E1000=y CONFIG_NETCONSOLE=y CONFIG_DEVTMPFS=y CONFIG_HIGHMEM4G=y"
+[ -n "$SGX_DRM" ] && need="$need CONFIG_DRM_POWERVR_SGX=m"
+for want in $need; do
+  grep -qx "$want" .config || { echo "build.sh: $want missing from .config" >&2; exit 1; }
+done
+for bad in CONFIG_RANDOMIZE_BASE CONFIG_PARAVIRT CONFIG_X86_PAE CONFIG_SMP CONFIG_MODULE_SIG; do
+  ! grep -qx "$bad=y" .config || { echo "build.sh: $bad must be off" >&2; exit 1; }
+done
+
+echo "=== effective .config (platform/console/GPU) ==="
+grep -E "^(# )?CONFIG_(SERIAL_8250|SERIAL_EARLYCON|EARLY_PRINTK|CMDLINE|RELOCATABLE|RANDOMIZE_BASE|PHYSICAL_START|PARAVIRT|HYPERVISOR_GUEST|X86_PAE|HIGHMEM4G|VMSPLIT_[0-9A-Z_]+|X86_INTEL_CE|OF|OF_EARLY_FLATTREE|ACPI|REVUE_EARLY_UART_PROBE|DRM|DRM_EXEC|DRM_GPUVM|DRM_SCHED|DRM_GEM_SHMEM_HELPER|DRM_POWERVR_SGX[A-Z0-9_]*|FW_LOADER|DMA_SHARED_BUFFER|SYNC_FILE|AUXILIARY_BUS|DEVTMPFS|MODULE_SIG[A-Z_]*|E1000)\b" .config || true
 echo "=== end ==="
 
 make ARCH=x86 -j"$JOBS" $TARGETS
@@ -93,5 +94,27 @@ awk '
       }
     if (bad) { print bad " symbols past __bss_stop"; exit 1 }
   }' System.map
+
+# ramboot runs the bzImage at 0x02000000 with the initrd at 0x08000000: the
+# kernel's init_size (setup header 0x260) must fit in those 96 MiB.
+init_size=$(od -An -tu4 -j $((0x260)) -N4 arch/x86/boot/bzImage | tr -d ' ')
+echo "bzImage init_size: $init_size bytes ($((init_size >> 20)) MiB)"
+[ "$init_size" -le $((0x08000000 - 0x02000000)) ] ||
+  { echo "build.sh: init_size overlaps ramboot's initrd at 0x08000000" >&2; exit 1; }
+
+case " $TARGETS " in
+*" modules "*)
+  rm -rf "$OUT/modules" "$OUT/kbuild"
+  mkdir -p "$OUT"
+  make ARCH=x86 INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
+  rm -f "$OUT"/modules/lib/modules/*/build "$OUT"/modules/lib/modules/*/source
+  if [ -f scripts/package/install-extmod-build ]; then
+    srctree=. SRCARCH=x86 CC=gcc HOSTCC=gcc MAKE=make \
+      sh scripts/package/install-extmod-build "$OUT/kbuild"
+    cp .config "$OUT/kbuild/.config"
+  fi
+  echo "modules: $OUT/modules, kbuild: $OUT/kbuild ($(cat include/config/kernel.release))"
+  ;;
+esac
 
 echo "built: $PWD/arch/x86/boot/bzImage"

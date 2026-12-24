@@ -8,7 +8,10 @@ mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts none /dev/pts
 
-# Load any modules shipped in the image (GPU driver, wifi, ...).
+# Installed modules (/lib/modules/<release>, with modules.dep) load on
+# demand: modprobe powervr_sgx pulls in its DRM helpers. Nothing GPU-side
+# loads at boot, so a bad driver can't cost the shell. Flat *.ko files
+# dropped straight into /lib/modules still load here.
 for m in /lib/modules/*.ko; do
     [ -e "$m" ] && insmod "$m" 2>/dev/null
 done

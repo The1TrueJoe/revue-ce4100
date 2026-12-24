@@ -1,0 +1,26 @@
+From: openHC <joseph@telaak.dev>
+Subject: [PATCH] e1000: fix RTL8201N 100 Mb/s detection on CE4100
+
+e1000_config_mac_to_phy() reads the RTL8201N's MII control register
+(BMCR) into a u16 and tests it against RTL_PHY_CTRL_SPD_100, which is
+defined as 0x200000. Bit 21 can never be set in a 16-bit register, so
+the MAC is always forced to 10 Mb/s. With the PHY autonegotiated to
+100 Mb/s the RMII MAC and PHY disagree on speed and no frame gets
+through, though the link reports up ("NIC Link is Up 10 Mbps Full
+Duplex").
+
+The speed-select bit in BMCR is bit 13 (0x2000, MII_CR_SPEED_100); the
+RTL8201N reflects the autonegotiation result there, as it does duplex
+in bit 8 (RTL_PHY_CTRL_FD = 0x0100, which is correct).
+
+--- a/drivers/net/ethernet/intel/e1000/e1000_hw.h
++++ b/drivers/net/ethernet/intel/e1000/e1000_hw.h
+@@ -2902,7 +2902,7 @@
+ #define RTL8211B_PHY_ID    0x001CC910
+ #define RTL8201N_PHY_ID    0x8200
+ #define RTL_PHY_CTRL_FD    0x0100 /* Full duplex.0=half; 1=full */
+-#define RTL_PHY_CTRL_SPD_100    0x200000 /* Force 100Mb */
++#define RTL_PHY_CTRL_SPD_100    0x2000 /* Force 100Mb */
+ 
+ /* Bits...
+  * 15-5: page
