@@ -19,10 +19,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # actions/checkout takes a branch, a tag or a full SHA, not a short
+      # one; resolve sgx_ref to a full SHA first.
+      - name: Resolve powervr_sgx ref
+        id: sgx
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/The1TrueJoe/powervr_sgx/commits/$SGX_REF" --jq .sha)
+          echo "powervr_sgx $SGX_REF -> $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: The1TrueJoe/powervr_sgx
-          ref: ${{ env.SGX_REF }}
+          ref: ${{ steps.sgx.outputs.sha }}
           path: powervr_sgx
           # drm/powervr_sgx links the uAPI and command files from docs/uapi.
           sparse-checkout: |
