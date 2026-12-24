@@ -35,9 +35,10 @@ mkdir -p "$root"/bin "$root"/sbin "$root"/etc "$root"/proc "$root"/sys \
 cp "$here/busybox" "$root/bin/busybox"
 install -m 0755 "$here/init" "$root/init"
 install -m 0755 "$here/udhcpc.script" "$root/etc/udhcpc.script"
+gcc -m32 -static -Os -Wall -o "$root/bin/miireg" "$here/miireg.c"
 
 for a in sh ash ifconfig route udhcpc telnetd insmod modprobe lsmod mount \
-         umount mkdir ln cat ls dmesg ping sed awk sleep; do
+         umount mkdir ln cat ls dmesg ping sed awk sleep ip grep head cut devmem; do
   ln -sf busybox "$root/bin/$a"
 done
 

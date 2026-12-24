@@ -13,12 +13,28 @@ for m in /lib/modules/*.ko; do
     [ -e "$m" ] && insmod "$m" 2>/dev/null
 done
 
-# Wired NIC first: Intel CE4100 GbE (e1000). DHCP, static fallback.
+# Wired NIC first: Intel CE4100 GbE (e1000). A kernel ip= (static) wins;
+# else DHCP, then a static fallback.
+eth0_addr() { ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p'; }
 ifconfig lo 127.0.0.1 up
 ifconfig eth0 up
-udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
+[ -n "$(eth0_addr)" ] \
+    || udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
     || ifconfig eth0 10.0.0.200 netmask 255.255.255.0
-echo "revue-ce4100: eth0 = $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')"
+echo "revue-ce4100: eth0 = $(eth0_addr)"
+
+# Network diagnostics on the console: link counters, IRQs, PHY registers,
+# and the MAC's CTRL (0x0) and STATUS (0x8), read from BAR 0.
+echo "---- net diag ----"
+ip -s link show eth0
+grep -E "CPU|eth0|e1000" /proc/interrupts
+miireg eth0
+bar0=$(head -n1 /sys/class/net/eth0/device/resource 2>/dev/null | cut -d' ' -f1)
+if [ -n "$bar0" ] && [ "$((bar0))" -ne 0 ]; then
+    echo "MAC CTRL   = $(devmem $((bar0 + 0x0)) 32)"
+    echo "MAC STATUS = $(devmem $((bar0 + 0x8)) 32)"
+fi
+echo "------------------"
 
 # Boot-success marker (grepped by emu/run_qemu.py and the QEMU CI smoke job).
 echo "========================================"
