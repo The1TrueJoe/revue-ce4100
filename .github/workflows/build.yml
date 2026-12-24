@@ -27,12 +27,21 @@ jobs:
         run: sh kernel/build.sh
 
       - name: Stage artifact
-        run: cp linux-*/arch/x86/boot/bzImage bzImage
+        run: |
+          cp linux-*/arch/x86/boot/bzImage bzImage
+          cp linux-*/System.map System.map
 
       - uses: actions/upload-artifact@v4
         with:
           name: bzImage-revue-ce4100
           path: bzImage
+          if-no-files-found: error
+
+      # Resolves a stalled EIP (QEMU smoke, or a hardware probe) to a symbol.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: system-map-revue-ce4100
+          path: System.map
           if-no-files-found: error
 
   initramfs:
@@ -100,10 +109,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: initramfs-revue-ce4100
+      - uses: actions/download-artifact@v4
+        with:
+          name: system-map-revue-ce4100
 
-      # Boot the modern kernel + initramfs on emulated i386 and require the
-      # initramfs boot marker. Proves the kernel config, initramfs and console.
+      # Boot the kernel + initramfs on emulated i386 and require the
+      # initramfs boot marker. On a stall, run_qemu.py dumps the CPU
+      # registers over the monitor and resolves EIP against System.map.
       - name: QEMU boot smoke test
         run: |
-          python3 emu/run_qemu.py --check --timeout 180 \
-            --kernel bzImage --initrd initramfs.cpio.gz
+          python3 emu/run_qemu.py --check --timeout 120 \
+            --kernel bzImage --initrd initramfs.cpio.gz \
+            --system-map System.map
