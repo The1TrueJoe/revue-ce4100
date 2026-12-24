@@ -25,8 +25,12 @@ if [ ! -x "$here/busybox" ]; then
   make defconfig
   sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
   sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config   # tc fails to build
+  # Full modutils: modprobe follows modules.dep. The small one insmods a
+  # module before its deps and the kernel logs every unresolved symbol.
+  sed -i 's/^CONFIG_MODPROBE_SMALL=y/# CONFIG_MODPROBE_SMALL is not set/' .config
   yes "" | make CC="$CC32" oldconfig >/dev/null
   make CC="$CC32" -j"$JOBS"
+  grep -qx "# CONFIG_MODPROBE_SMALL is not set" .config
   cp busybox "$here/busybox"
   cd "$here"
 fi
@@ -91,34 +95,32 @@ fi
 chmod 600 "$root"/etc/dropbear/dropbear_*_host_key
 echo "dropbear host keys: $(ls "$root/etc/dropbear" | tr '\n' ' ')"
 
-# Install SSH public keys the dev kernel will accept. Priority:
-#   1. $here/authorized_keys        (committed or dropped in locally)
-#   2. $AUTHORIZED_KEYS env var     (CI injects from secret / for local builds)
-#   3. ~/.ssh/*.pub on the build host (interactive fallback for a dev run)
-# If all three are empty, the image boots but SSH will reject every login
-# until someone pushes a key via the staging flow.
+# SSH public keys the image accepts, all of them, once each:
+#   1. $here/ssh/authorized_keys    (committed)
+#   2. $here/authorized_keys        (local, gitignored)
+#   3. $AUTHORIZED_KEYS             (CI: the repo owner's GitHub keys)
+#   4. ~/.ssh/*.pub on the build host, only if 1-3 are all empty
 dst_keys="$root/root/.ssh/authorized_keys"
-: > "$dst_keys"
-chmod 600 "$dst_keys"
-if [ -s "$here/authorized_keys" ]; then
-  cat "$here/authorized_keys" >> "$dst_keys"
-  echo "authorized_keys: using $here/authorized_keys"
-elif [ -n "${AUTHORIZED_KEYS:-}" ]; then
-  printf '%s\n' "$AUTHORIZED_KEYS" >> "$dst_keys"
-  echo "authorized_keys: using \$AUTHORIZED_KEYS env ($(wc -l <"$dst_keys") lines)"
-elif ls "$HOME/.ssh"/*.pub >/dev/null 2>&1; then
-  cat "$HOME/.ssh"/*.pub >> "$dst_keys"
-  echo "authorized_keys: using host $HOME/.ssh/*.pub ($(wc -l <"$dst_keys") lines)"
-else
-  echo "authorized_keys: EMPTY — SSH will reject all logins until a key is staged"
-fi
-
-# The SGX535 board plan also needs lspci, modinfo, grep, tail, wc and uname.
-for a in sh ash ifconfig route udhcpc telnetd insmod modprobe lsmod rmmod \
-         modinfo lspci mount umount mkdir ln cat ls dmesg ping sed awk sleep \
-         chmod chown grep tail wc uname ip head cut devmem; do
-  ln -sf busybox "$root/bin/$a"
+keys_in=$(mktemp)
+for f in "$here/ssh/authorized_keys" "$here/authorized_keys"; do
+  if [ -s "$f" ]; then cat "$f" >> "$keys_in"; fi
 done
+[ -n "${AUTHORIZED_KEYS:-}" ] && printf '%s\n' "$AUTHORIZED_KEYS" >> "$keys_in"
+if ! grep -q . "$keys_in" && ls "$HOME/.ssh"/*.pub >/dev/null 2>&1; then
+  cat "$HOME/.ssh"/*.pub >> "$keys_in"
+fi
+grep -v '^[[:space:]]*$' "$keys_in" | awk '!seen[$0]++' > "$dst_keys" || true
+rm -f "$keys_in"
+chmod 600 "$dst_keys"
+echo "authorized_keys: $(wc -l < "$dst_keys") keys"
+
+# Every busybox applet, as a link in /bin (nothing we install is replaced).
+applets=$("$here/busybox" --list)
+[ "$(printf '%s\n' "$applets" | wc -l)" -gt 100 ] || { echo "busybox --list: too few applets" >&2; exit 1; }
+for a in $applets; do
+  [ -e "$root/bin/$a" ] || ln -s busybox "$root/bin/$a"
+done
+echo "busybox: $(find "$root/bin" -type l | wc -l) applet links"
 
 # 3. Optional: kernel modules + firmware from a kernel build.
 [ -n "${MODULES_DIR:-}" ] && cp -a "$MODULES_DIR"/. "$root/lib/modules/" || true

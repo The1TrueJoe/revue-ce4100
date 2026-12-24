@@ -28,12 +28,30 @@ ifconfig eth0 up
     || ifconfig eth0 10.0.0.113 netmask 255.255.255.0
 echo "revue-ce4100: eth0 = $(eth0_addr)"
 
-# The first link sometimes passes no RX on 7.3.3 (carrier up, 100 Mb/s,
-# TX counting, RX 0) and one down/up fixes it. Bounce once if the gateway
-# doesn't answer; a down drops the default route, so put it back.
+# Network diagnostics on the console: link counters, IRQs, PHY registers,
+# and the MAC's CTRL (0x0) and STATUS (0x8), read from BAR 0.
+net_diag() {
+    echo "---- net diag ($1) ----"
+    ip link show eth0
+    grep -E "Inter|face|eth0" /proc/net/dev
+    grep -E "CPU|eth0|e1000" /proc/interrupts
+    miireg eth0
+    bar0=$(head -n1 /sys/class/net/eth0/device/resource 2>/dev/null | cut -d' ' -f1)
+    if [ -n "$bar0" ] && [ "$((bar0))" -ne 0 ]; then
+        echo "MAC CTRL   = $(devmem $((bar0 + 0x0)) 32)"
+        echo "MAC STATUS = $(devmem $((bar0 + 0x8)) 32)"
+    fi
+    echo "------------------"
+}
+
+# The first link sometimes passed no RX on 7.3.3 (carrier up, TX counting,
+# RX 0) until a down/up. Patch 0016 should fix it; this stays as the
+# fallback, with a diag dump of the dead state first. A down drops the
+# default route, so put it back.
 gw=$(ip route | sed -n 's/^default via \([0-9.]*\).*/\1/p')
 if [ -n "$gw" ] && ! ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then
     echo "revue-ce4100: no reply from $gw, bouncing eth0"
+    net_diag "before bounce"
     ip link set eth0 down
     ip link set eth0 up
     i=0
@@ -48,19 +66,7 @@ if [ -n "$gw" ] && ! ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then
     fi
 fi
 
-# Network diagnostics on the console: link counters, IRQs, PHY registers,
-# and the MAC's CTRL (0x0) and STATUS (0x8), read from BAR 0.
-echo "---- net diag ----"
-ip link show eth0
-grep -E "Inter|face|eth0" /proc/net/dev
-grep -E "CPU|eth0|e1000" /proc/interrupts
-miireg eth0
-bar0=$(head -n1 /sys/class/net/eth0/device/resource 2>/dev/null | cut -d' ' -f1)
-if [ -n "$bar0" ] && [ "$((bar0))" -ne 0 ]; then
-    echo "MAC CTRL   = $(devmem $((bar0 + 0x0)) 32)"
-    echo "MAC STATUS = $(devmem $((bar0 + 0x8)) 32)"
-fi
-echo "------------------"
+net_diag "boot"
 
 # Boot-success marker (grepped by emu/run_qemu.py and the QEMU CI smoke job).
 # Only when exec'd tools can stat (a 32-bit time_t libc gets EOVERFLOW on

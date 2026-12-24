@@ -8,6 +8,7 @@ e1000 NIC, then hand off to the GPU bring-up hooks.
 |---|---|
 | `init` | PID 1. Mounts, loads `/lib/modules/*.ko`, brings up `eth0` (DHCP, static fallback), starts `telnetd`, runs the GPU hooks. |
 | `udhcpc.script` | busybox DHCP lease handler. |
+| `ssh/authorized_keys` | Public keys dropbear accepts for root. The CI build adds the repo owner's GitHub keys. |
 | `build-initramfs.sh` | Builds static busybox and packs `initramfs.cpio.gz`. CI or a Linux builder, never the Mac. |
 
 ## The GPU driver

@@ -159,15 +159,14 @@ jobs:
           GH_OWNER: ${{ github.repository_owner }}
         run: |
           mkdir mods && tar -C mods -xzf modules.tar.gz
-          # Bake the repo owner's registered GitHub SSH keys into the image's
-          # /root/.ssh/authorized_keys so pubkey SSH works on the dev kernel.
-          # Using the owner's github.com/USER.keys endpoint keeps this
-          # fork-friendly: each fork's build picks up its own owner's keys.
+          # The repo owner's GitHub SSH keys go into authorized_keys too, on
+          # top of the committed initramfs/ssh/authorized_keys. A fork picks
+          # up its own owner's keys.
           keys=$(curl -fsSL "https://github.com/${GH_OWNER}.keys" || true)
           if [ -n "$keys" ]; then
             echo "authorized_keys: using $(printf '%s\n' "$keys" | wc -l) GitHub keys for ${GH_OWNER}"
           else
-            echo "authorized_keys: no GitHub keys found for ${GH_OWNER}; SSH will reject all logins"
+            echo "authorized_keys: no GitHub keys found for ${GH_OWNER}"
           fi
           MODULES_DIR=$PWD/mods/lib/modules AUTHORIZED_KEYS="$keys" \
             sh initramfs/build-initramfs.sh
