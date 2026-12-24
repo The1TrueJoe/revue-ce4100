@@ -45,6 +45,13 @@ if [ -n "$DRIVER" ]; then
     echo 'obj-$(CONFIG_SGX545_CE) += sgx/' >> drivers/gpu/drm/Makefile
 fi
 
+# gcc-10+ defaults to -fno-common, which trips 3.18's scripts/dtc build
+# ("multiple definition of 'yylloc'") and a handful of other pre-C99-tentative-
+# definition spots in the kernel. -fcommon restores the pre-10 behaviour for
+# both host tools and the kernel proper.
+export HOSTCFLAGS="${HOSTCFLAGS:-} -fcommon"
+export KCFLAGS="${KCFLAGS:-} -fcommon"
+
 make ARCH=x86 i386_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$here/revue_ce4100.config"
 make ARCH=x86 olddefconfig
