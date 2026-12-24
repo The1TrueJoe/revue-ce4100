@@ -76,6 +76,21 @@ root:x:0:
 GRP
 chmod 644 "$root/etc/passwd" "$root/etc/group"
 
+# dropbear host keys, baked in so they stay the same across boots of one
+# image (with only -R they were new every boot and tripped known_hosts).
+# DROPBEAR_HOSTKEY_DIR (dropbear_*_host_key files) keeps them the same across
+# builds too; otherwise each build generates its own.
+mkdir -p "$root/etc/dropbear"
+if [ -n "${DROPBEAR_HOSTKEY_DIR:-}" ]; then
+  cp "$DROPBEAR_HOSTKEY_DIR"/dropbear_*_host_key "$root/etc/dropbear/"
+else
+  for t in ed25519 ecdsa; do
+    "$here/dropbearkey" -t "$t" -f "$root/etc/dropbear/dropbear_${t}_host_key" >/dev/null
+  done
+fi
+chmod 600 "$root"/etc/dropbear/dropbear_*_host_key
+echo "dropbear host keys: $(ls "$root/etc/dropbear" | tr '\n' ' ')"
+
 # Install SSH public keys the dev kernel will accept. Priority:
 #   1. $here/authorized_keys        (committed or dropped in locally)
 #   2. $AUTHORIZED_KEYS env var     (CI injects from secret / for local builds)

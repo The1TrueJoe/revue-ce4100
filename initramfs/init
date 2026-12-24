@@ -74,9 +74,9 @@ fi
 echo "  $(cat /proc/version 2>/dev/null)"
 echo "========================================"
 
-# SSH over the network (dropbear, pubkey-only). Authorized_keys is baked
-# into the image at build time; host keys are generated on first boot.
-# -R: generate host keys if missing. This build has no -E or -s (syslog
+# SSH over the network (dropbear, pubkey-only). Authorized_keys and the
+# host keys are baked into the image at build time.
+# -R: generate any host key type the image lacks. This build has no -E or -s (syslog
 # and password auth are compiled out, so it logs to stderr and is
 # pubkey-only anyway). dropbear forks into the background itself.
 mkdir -p /etc/dropbear
