@@ -1,0 +1,52 @@
+serial: 8250: early console forces UART_IER_UUE for XScale ports
+
+The generic 8250 earlycon clears every bit of IER on init ("no interrupt"),
+and during each console write saves the current IER, writes 0 to mask
+interrupts for the duration, and restores it afterwards. On the Intel
+CE4100 XScale-variant UART the TX pin is held low while UART_IER_UUE (bit
+6) is clear, so a port whose UUE was cleared before earlycon runs stays
+stuck low and emits a continuous stream of start bits.
+
+Stock Android on the Logitech Revue disables the PCI UART at probe ("PCI
+INT A disabled" in dmesg), and the full 8250_pci driver that knows to set
+UUE on PORT_XSCALE does not run until much later in boot. In the kexec'd
+dev kernel on 7.1 we read 465 KB of 0x00 in 40 s at 115200 on a scope-
+level-matched FTDI — exactly the "line-stuck-low" signature at that baud.
+No kernel log comes out.
+
+Force UUE on in the three earlycon IER writes (init, mask, restore). On
+non-XScale UARTs bit 6 of IER is reserved and ignored, so setting it is
+a no-op there; on the CE4100 it enables the transmitter so earlycon
+writes actually reach the TX pin.
+
+Author: Joseph Telaak <joseph@telaak.dev>
+---
+--- a/drivers/tty/serial/8250/8250_early.c
++++ b/drivers/tty/serial/8250/8250_early.c
+@@ -95,13 +95,14 @@ static void __init early_serial8250_write(struct console *console,
+
+ 	/* Save the IER and disable interrupts */
+ 	ier = serial8250_early_in(port, UART_IER);
+-	serial8250_early_out(port, UART_IER, 0);
++	serial8250_early_out(port, UART_IER, UART_IER_UUE);
+
+ 	uart_console_write(port, s, count, serial_putc);
+
+-	/* Wait for transmitter to become empty and restore the IER */
++	/* Wait for transmitter to become empty and restore the IER.
++	 * Keep UUE on so the TX pin stays driven on XScale ports. */
+ 	wait_for_xmitr(port);
+-	serial8250_early_out(port, UART_IER, ier);
++	serial8250_early_out(port, UART_IER, ier | UART_IER_UUE);
+ }
+
+ static unsigned int __init probe_baud(struct uart_port *port)
+@@ -126,7 +127,7 @@ static void __init init_port(struct earlycon_device *device)
+ 	unsigned char c;
+
+ 	serial8250_early_out(port, UART_LCR, 0x3);	/* 8n1 */
+-	serial8250_early_out(port, UART_IER, 0);	/* no interrupt */
++	serial8250_early_out(port, UART_IER, UART_IER_UUE); /* no interrupt, UUE on for XScale */
+ 	serial8250_early_out(port, UART_FCR, 0);	/* no fifo */
+ 	serial8250_early_out(port, UART_MCR, 0x3);	/* DTR + RTS */
+

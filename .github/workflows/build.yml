@@ -5,7 +5,10 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Linux 3.18 pre-dates ubuntu-latest's toolchain. 22.04 (gcc-11) builds
+    # 3.18.140 with only cosmetic warnings; gcc-12+ on 24.04 breaks the
+    # build with hard errors (-Werror=array-bounds and friends).
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +23,9 @@ jobs:
       - name: Build bzImage
         env:
           TARGETS: bzImage
+          # Belt-and-braces: silence any -Werror the 3.18 tree still has
+          # against gcc-11 warnings that didn't exist in 2014.
+          KCFLAGS: -Wno-error
         run: sh kernel/build.sh
 
       - name: Stage artifact
