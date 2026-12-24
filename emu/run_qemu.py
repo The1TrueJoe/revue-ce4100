@@ -101,32 +101,52 @@ def monitor_dump(path, commands):
     return out.decode(errors="replace")
 
 
-def lookup_symbol(system_map, addr):
-    best = None
+def load_text_symbols(system_map):
+    syms = []
     with open(system_map) as f:
         for line in f:
             parts = line.split()
-            if len(parts) < 3 or parts[1].lower() not in "tw":
-                continue
-            v = int(parts[0], 16)
-            if v <= addr and (best is None or v > best[0]):
-                best = (v, parts[2])
-    if best is None:
-        return "?"
+            if len(parts) >= 3 and parts[1] in "tTwW":
+                syms.append((int(parts[0], 16), parts[2]))
+    syms.sort()
+    return syms
+
+
+def lookup_symbol(syms, addr):
+    if not syms or not syms[0][0] <= addr <= syms[-1][0] + 0x10000:
+        return None
+    best = None
+    for v, name in syms:
+        if v > addr:
+            break
+        best = (v, name)
     return f"{best[1]}+0x{addr - best[0]:x}"
 
 
 def report_stall(a):
     print("\n[run_qemu] stall diagnostics:", flush=True)
-    for _ in range(2):
-        text = monitor_dump(a.monitor, ["info registers", "x/12i $eip"])
-        print(text, flush=True)
-        m = re.search(r"EIP=([0-9a-fA-F]{8})", text)
-        if m and a.system_map and os.path.exists(a.system_map):
-            eip = int(m.group(1), 16)
-            print(f"[run_qemu] EIP 0x{eip:08x} = {lookup_symbol(a.system_map, eip)}",
-                  flush=True)
-        time.sleep(1)
+    syms = []
+    if a.system_map and os.path.exists(a.system_map):
+        syms = load_text_symbols(a.system_map)
+    text = monitor_dump(a.monitor, ["info registers", "x/12i $eip", "x/64xw $esp"])
+    print(text, flush=True)
+    if not syms:
+        return
+    m = re.search(r"EIP=([0-9a-fA-F]{8})", text)
+    if m:
+        eip = int(m.group(1), 16)
+        print(f"[run_qemu] EIP 0x{eip:08x} = {lookup_symbol(syms, eip)}", flush=True)
+    # Text addresses on the stack: the early exception frame's saved EIP
+    # and the return addresses above it.
+    for line in text.splitlines():
+        m = re.match(r"\s*([0-9a-f]{8}):((?:\s+0x[0-9a-f]{8})+)", line)
+        if not m:
+            continue
+        base = int(m.group(1), 16)
+        for i, w in enumerate(m.group(2).split()):
+            sym = lookup_symbol(syms, int(w, 16))
+            if sym:
+                print(f"[run_qemu] stack {base + 4 * i:08x}: {w} = {sym}", flush=True)
 
 
 def run_check(cmd, timeout, a=None):
