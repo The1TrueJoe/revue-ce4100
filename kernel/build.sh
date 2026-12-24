@@ -46,15 +46,17 @@ if [ -n "$DRIVER" ]; then
 fi
 
 # gcc-10+ defaults to -fno-common, which trips 3.18's scripts/dtc build
-# ("multiple definition of 'yylloc'") and a handful of other pre-C99-tentative-
-# definition spots in the kernel. -fcommon restores the pre-10 behaviour for
-# both host tools and the kernel proper.
-export HOSTCFLAGS="${HOSTCFLAGS:-} -fcommon"
+# ("multiple definition of 'yylloc'") and a handful of other pre-C99-
+# tentative-definition spots in the kernel. In 3.18's top Makefile
+# HOSTCFLAGS is assigned with ':=' (overrides an env value), so pass the
+# full host CFLAGS on the make command line to append -fcommon. Same
+# for the kernel proper via KCFLAGS, which is appended to CFLAGS at use.
+HOSTCFLAGS_318="-Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu89 -fcommon"
 export KCFLAGS="${KCFLAGS:-} -fcommon"
 
-make ARCH=x86 i386_defconfig
+make ARCH=x86 HOSTCFLAGS="$HOSTCFLAGS_318" i386_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$here/revue_ce4100.config"
-make ARCH=x86 olddefconfig
-make ARCH=x86 -j"$JOBS" $TARGETS
+make ARCH=x86 HOSTCFLAGS="$HOSTCFLAGS_318" olddefconfig
+make ARCH=x86 HOSTCFLAGS="$HOSTCFLAGS_318" -j"$JOBS" $TARGETS
 
 echo "built: $PWD/arch/x86/boot/bzImage"
