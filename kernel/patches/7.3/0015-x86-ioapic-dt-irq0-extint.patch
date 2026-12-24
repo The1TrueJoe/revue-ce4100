@@ -1,0 +1,106 @@
+From: openHC <joseph@telaak.dev>
+Subject: [PATCH] x86/ioapic: Use ExtINT for IRQ0 on device tree IO-APICs, clear its ISA vector
+
+On the Intel CE4100 the device tree gives IRQ0 no IO-APIC pin, so
+check_timer() tries Virtual Wire (LINT0 in fixed mode at the ISA vector
+0x30), sees it fail, and falls back to ExtINT. The timer then works, but
+no IO-APIC interrupt is ever handled again: every level pin keeps Remote
+IRR set, the e1000 never sees link or TX completions, the UART never
+receives. With apic=verbose the local APIC shows vector 0x30 both in
+service and pending after the Virtual Wire attempt.
+
+That in-service bit is never EOIed: once IRQ0 is on the 8259 chip, its
+ack EOIs only the 8259. The processor priority stays at 0x30's class, so
+every device vector below it (the allocator hands them out from 0x20) is
+held off for good, while ExtINT and the high system vectors still work.
+
+Skip Virtual Wire when the device tree has no pin for IRQ0 and go to
+ExtINT, and after ExtINT works, EOI and drain anything left at the ISA
+vector (bounded, with apic=verbose showing what was found).
+
+unlock_ExtINT_logic() still warns once on such systems, since there is
+no ISA IRQ8 pin to borrow; it returns without doing anything.
+
+--- a/arch/x86/kernel/apic/io_apic.c
++++ b/arch/x86/kernel/apic/io_apic.c
+@@ -67,6 +67,7 @@
+ #include <asm/apic.h>
+ #include <asm/pgtable.h>
+ #include <asm/x86_init.h>
++#include <asm/prom.h>
+ 
+ #define	for_each_ioapic(idx)		\
+ 	for ((idx) = 0; (idx) < nr_ioapics; (idx)++)
+@@ -2051,6 +2052,40 @@
+ 	struct irq_cfg *cfg = irqd_cfg(irq_data);
+ 
+ 	return cfg ? cfg->vector : ISA_IRQ_VECTOR(0);
++}
++
++/*
++ * Leave nothing of IRQ0's ISA vector pending or in service at the local
++ * APIC. A fixed-mode LINT0 tick left behind is serviced under the 8259
++ * chip once IRQ0 is on ExtINT, which never EOIs the local APIC, and the
++ * stuck in-service bit holds the processor priority at the ISA vector,
++ * blocking every IO-APIC interrupt with a lower vector for good. LINT0
++ * must not be in fixed mode at the ISA vector when this is called.
++ */
++static void __init timer_clear_lapic_vector(unsigned int vector)
++{
++	unsigned int reg = (vector & ~0x1f) >> 1;
++	u32 bit = BIT(vector & 0x1f);
++	int i;
++
++	for (i = 0; i < 16; i++) {
++		u32 isr = apic_read(APIC_ISR + reg) & bit;
++		u32 irr = apic_read(APIC_IRR + reg) & bit;
++
++		apic_pr_verbose("..... LAPIC vector 0x%02X IRR %d ISR %d\n",
++				vector, !!irr, !!isr);
++		if (isr) {
++			apic_eoi();
++		} else if (irr) {
++			/* Let it in so it can be EOIed above */
++			local_irq_enable();
++			udelay(10);
++			local_irq_disable();
++		} else {
++			return;
++		}
++	}
++	pr_warn("..... LAPIC vector 0x%02X still pending or in service\n", vector);
+ }
+ 
+ /*
+@@ -2164,6 +2199,15 @@
+ 		pr_info("....... failed.\n");
+ 	}
+ 
++	/*
++	 * A device tree with no IO-APIC pin for IRQ0 (CE4100) leaves the
++	 * 8259 behind LINT0. Virtual Wire, LINT0 in fixed mode, does not
++	 * tick there, and a failed attempt leaves its vector behind at the
++	 * local APIC. Use ExtINT.
++	 */
++	if (of_ioapic && apic1 == -1 && apic2 == -1)
++		goto extint;
++
+ 	pr_info("...trying to set up timer as Virtual Wire IRQ...\n");
+ 
+ 	lapic_register_intr(0);
+@@ -2178,6 +2222,7 @@
+ 	apic_write(APIC_LVT0, APIC_LVT_MASKED | APIC_DM_FIXED | timer_irq_vector(irq_data));
+ 	pr_info("..... failed.\n");
+ 
++extint:
+ 	pr_info("...trying to set up timer as ExtINT IRQ...\n");
+ 
+ 	legacy_pic->init(0);
+@@ -2189,6 +2234,7 @@
+ 
+ 	if (timer_irq_works()) {
+ 		pr_info("..... works.\n");
++		timer_clear_lapic_vector(ISA_IRQ_VECTOR(0));
+ 		goto out;
+ 	}
+ 
