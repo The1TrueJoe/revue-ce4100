@@ -26,7 +26,8 @@ echo "revue-ce4100: eth0 = $(eth0_addr)"
 # Network diagnostics on the console: link counters, IRQs, PHY registers,
 # and the MAC's CTRL (0x0) and STATUS (0x8), read from BAR 0.
 echo "---- net diag ----"
-ip -s link show eth0
+ip link show eth0
+grep -E "Inter|face|eth0" /proc/net/dev
 grep -E "CPU|eth0|e1000" /proc/interrupts
 miireg eth0
 bar0=$(head -n1 /sys/class/net/eth0/device/resource 2>/dev/null | cut -d' ' -f1)
