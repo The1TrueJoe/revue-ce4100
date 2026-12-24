@@ -172,6 +172,10 @@ jobs:
             sh initramfs/build-initramfs.sh
           zcat initramfs/initramfs.cpio.gz | cpio -t 2>/dev/null |
             grep -E "powervr_sgx\.ko|modules\.dep$"
+          # Every entry root:root, the SSH key included.
+          zcat initramfs/initramfs.cpio.gz | cpio -tv --numeric-uid-gid 2>/dev/null > list.txt
+          grep -E " root/\.ssh/authorized_keys$" list.txt
+          awk '$3 != 0 || $4 != 0 { print "not root:root: " $0; bad = 1 } END { exit bad }' list.txt
 
       - name: Stage driver images
         run: |

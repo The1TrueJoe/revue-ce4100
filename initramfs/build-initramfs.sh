@@ -126,6 +126,6 @@ echo "busybox: $(find "$root/bin" -type l | wc -l) applet links"
 [ -n "${MODULES_DIR:-}" ] && cp -a "$MODULES_DIR"/. "$root/lib/modules/" || true
 [ -n "${FIRMWARE_DIR:-}" ] && cp -a "$FIRMWARE_DIR"/. "$root/lib/firmware/" || true
 
-# 4. Pack.
-( cd "$root" && find . -print0 | cpio --null -o -H newc | gzip -9 ) > "$here/initramfs.cpio.gz"
+# 4. Pack, every entry root:root (dropbear rejects keys in a ~ it doesn't own).
+( cd "$root" && find . -print0 | cpio --null -o -H newc -R 0:0 | gzip -9 ) > "$here/initramfs.cpio.gz"
 echo "built: $here/initramfs.cpio.gz ($(wc -c < "$here/initramfs.cpio.gz") bytes)"
