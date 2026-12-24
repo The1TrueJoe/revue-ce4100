@@ -1,0 +1,92 @@
+From: openHC <joseph@telaak.dev>
+Subject: [PATCH] x86/ioapic: Don't dereference IRQ0's vector data in check_timer() on DT platforms
+
+Linux 7.3 panics on the Intel CE4100 (device tree x86) in setup_IO_APIC():
+
+  BUG: kernel NULL pointer dereference, address: 00000004
+  EIP: setup_IO_APIC+0x294/0x78c
+   apic_intr_mode_init+0xb5/0x114
+   x86_late_time_init+0x21/0x34
+
+check_timer() reads cfg->vector with cfg = irqd_cfg(irq_get_irq_data(0)).
+Up to 4.14, every legacy IRQ got vector data at boot (legacy_irq_data[] in
+arch_early_irq_init()). Since the 4.15 vector management rework it only
+gets some when an IO-APIC domain allocates it, which ACPI and MP-table
+systems do from setup_IO_APIC_irqs(). The CE4100's IO-APICs come from the
+device tree as dynamic domains with no ISA entries, so IRQ0 is never
+allocated there, irqd_cfg() returns NULL and the "..TIMER:" printk
+faults. The same NULL vector feeds the Virtual Wire fallback, which is the
+path that works on CE4100 (4.14 boots with "...trying to set up timer as
+Virtual Wire IRQ... works").
+
+Use ISA_IRQ_VECTOR(0) when IRQ0 has no vector data: the PIC delivers it
+there and init_IRQ() maps that vector to IRQ0 on CPU0. Re-read IRQ0's
+chip data after mp_alloc_timer_irq(), which can be what first puts IRQ0
+in an IO-APIC domain.
+
+--- a/arch/x86/kernel/apic/io_apic.c
++++ b/arch/x86/kernel/apic/io_apic.c
+@@ -2038,6 +2038,19 @@
+ 
+ 	/* Old apic/pin didn't exist, so just add a new one */
+ 	add_pin_to_irq_node(data, node, newapic, newpin);
++}
++
++/*
++ * IRQ0's vector. Device tree platforms (CE4100) describe no ISA routing, so
++ * nothing allocates IRQ0 in an IO-APIC domain before check_timer() and it
++ * has no vector data: the PIC delivers it at its ISA vector, which CPU0's
++ * vector_irq[] maps to IRQ0.
++ */
++static unsigned int __init timer_irq_vector(struct irq_data *irq_data)
++{
++	struct irq_cfg *cfg = irqd_cfg(irq_data);
++
++	return cfg ? cfg->vector : ISA_IRQ_VECTOR(0);
+ }
+ 
+ /*
+@@ -2050,7 +2063,6 @@
+ {
+ 	struct irq_data *irq_data = irq_get_irq_data(0);
+ 	struct mp_chip_data *data = irq_data->chip_data;
+-	struct irq_cfg *cfg = irqd_cfg(irq_data);
+ 	int node = cpu_to_node(0);
+ 	int apic1, pin1, apic2, pin2;
+ 	int no_pin1 = 0;
+@@ -2083,7 +2095,7 @@
+ 	apic2 = ioapic_i8259.apic;
+ 
+ 	pr_info("..TIMER: vector=0x%02X apic1=%d pin1=%d apic2=%d pin2=%d\n",
+-		cfg->vector, apic1, pin1, apic2, pin2);
++		timer_irq_vector(irq_data), apic1, pin1, apic2, pin2);
+ 
+ 	/*
+ 	 * Some BIOS writers are clueless and report the ExtINTA
+@@ -2106,6 +2118,8 @@
+ 		/* Ok, does IRQ0 through the IOAPIC work? */
+ 		if (no_pin1) {
+ 			mp_alloc_timer_irq(apic1, pin1);
++			/* IRQ0 may only now be in an IO-APIC domain */
++			data = irq_data->chip_data;
+ 		} else {
+ 			/*
+ 			 * for edge trigger, it's already unmasked,
+@@ -2153,7 +2167,7 @@
+ 	pr_info("...trying to set up timer as Virtual Wire IRQ...\n");
+ 
+ 	lapic_register_intr(0);
+-	apic_write(APIC_LVT0, APIC_DM_FIXED | cfg->vector);	/* Fixed mode */
++	apic_write(APIC_LVT0, APIC_DM_FIXED | timer_irq_vector(irq_data));	/* Fixed mode */
+ 	legacy_pic->unmask(0);
+ 
+ 	if (timer_irq_works()) {
+@@ -2161,7 +2175,7 @@
+ 		goto out;
+ 	}
+ 	legacy_pic->mask(0);
+-	apic_write(APIC_LVT0, APIC_LVT_MASKED | APIC_DM_FIXED | cfg->vector);
++	apic_write(APIC_LVT0, APIC_LVT_MASKED | APIC_DM_FIXED | timer_irq_vector(irq_data));
+ 	pr_info("..... failed.\n");
+ 
+ 	pr_info("...trying to set up timer as ExtINT IRQ...\n");
