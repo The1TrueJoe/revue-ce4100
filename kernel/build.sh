@@ -1,13 +1,12 @@
 #!/bin/sh
 # Build the revue-ce4100 i686 kernel. Runs in CI or on a Linux builder, never
-# on the 8 GB Mac. Produces arch/x86/boot/bzImage, and with TARGETS including
-# modules, an installed module tree (OUT/modules) and an external-module build
-# tree (OUT/kbuild) for building powervr_sgx out of tree.
+# on the 8 GB Mac. Produces arch/x86/boot/bzImage plus modules.
 #
 #   ./build.sh                          # Linux 7.3.3, the main kernel
 #   KVER=4.14.336 ./build.sh            # the 4.14 fallback (first to boot)
-#   SGX_DRM=/path/to/powervr_sgx/drm ./build.sh   # powervr_sgx in tree (=m)
-#   OUT=/path ./build.sh                # where modules/ and kbuild/ go
+#   DRIVER=/path/to/powervr_sgx ./build.sh    # powervr_sgx in tree (=m), 7.x
+#   MODULES_OUT=/path/to/stage ./build.sh     # also modules_install there
+#   KBUILD_OUT=/path/to/kbuild ./build.sh     # external-module build tree
 #
 # Carried patches live in patches/<major.minor>/ (patches/7.3, patches/4.14).
 set -eu
@@ -15,11 +14,12 @@ set -eu
 KVER="${KVER:-7.3.3}"
 KSRC="${KSRC:-linux-$KVER}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
-SGX_DRM="${SGX_DRM:-}"
+DRIVER="${DRIVER:-}"          # a powervr_sgx checkout (its root), optional
+MODULES_OUT="${MODULES_OUT:-}"
+KBUILD_OUT="${KBUILD_OUT:-}"
 TARGETS="${TARGETS:-bzImage modules}"
 
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
-OUT="${OUT:-$here/../out}"
 series=$(echo "$KVER" | cut -d. -f1-2)
 
 if [ ! -d "$KSRC" ]; then
@@ -35,17 +35,20 @@ for p in "$here/patches/$series"/*.patch; do
   patch -p1 -F0 < "$p"
 done
 
-# powervr_sgx as an in-tree DRM driver, the way its own CI does it.
+# Optional: drop powervr_sgx in as an in-tree DRM driver, the way its own CI
+# does (drm/ci/cedarview-kernel.sh): a copy, compat.sh for this kernel, and the
+# Kconfig and Makefile lines.
 frags="$here/revue_ce4100.config"
-if [ -n "$SGX_DRM" ]; then
+if [ -n "$DRIVER" ]; then
+  [ -f "$DRIVER/drm/powervr_sgx/Kconfig" ] || { echo "DRIVER=$DRIVER: no drm/powervr_sgx" >&2; exit 1; }
   rm -rf drivers/gpu/drm/powervr_sgx
-  cp -RL "$SGX_DRM/powervr_sgx" drivers/gpu/drm/powervr_sgx
-  [ -f "$SGX_DRM/ci/compat.sh" ] && sh "$SGX_DRM/ci/compat.sh" "$PWD" "$PWD/drivers/gpu/drm/powervr_sgx"
+  cp -RL "$DRIVER/drm/powervr_sgx" drivers/gpu/drm/powervr_sgx
+  sh "$DRIVER/drm/ci/compat.sh" "$PWD" "$PWD/drivers/gpu/drm/powervr_sgx"
   grep -q powervr_sgx drivers/gpu/drm/Kconfig ||
     printf '\nsource "drivers/gpu/drm/powervr_sgx/Kconfig"\n' >> drivers/gpu/drm/Kconfig
   grep -q powervr_sgx drivers/gpu/drm/Makefile ||
     printf '\nobj-$(CONFIG_DRM_POWERVR_SGX) += powervr_sgx/\n' >> drivers/gpu/drm/Makefile
-  frags="$frags $here/revue_ce4100-sgx.config"
+  frags="$frags $here/powervr_sgx.config"
 fi
 
 # Never build the kernel with -fcommon: x86's linker script has no
@@ -65,9 +68,9 @@ fi
 make ARCH=x86 olddefconfig
 
 need="CONFIG_X86_INTEL_CE=y CONFIG_OF=y CONFIG_RELOCATABLE=y CONFIG_MODULES=y CONFIG_MODULE_UNLOAD=y CONFIG_DRM=y CONFIG_E1000=y CONFIG_NETCONSOLE=y CONFIG_DEVTMPFS=y CONFIG_HIGHMEM4G=y"
-[ -n "$SGX_DRM" ] && need="$need CONFIG_DRM_POWERVR_SGX=m"
+[ -n "$DRIVER" ] && need="$need CONFIG_DRM_POWERVR_SGX=m CONFIG_DRM_POWERVR_SGX_SGX535=y CONFIG_DEBUG_FS=y"
 for want in $need; do
-  grep -qx "$want" .config || { echo "build.sh: $want missing from .config" >&2; exit 1; }
+  grep -qx "$want" .config || { echo "build.sh: $want didn't survive olddefconfig" >&2; exit 1; }
 done
 for bad in CONFIG_RANDOMIZE_BASE CONFIG_PARAVIRT CONFIG_X86_PAE CONFIG_SMP CONFIG_MODULE_SIG; do
   ! grep -qx "$bad=y" .config || { echo "build.sh: $bad must be off" >&2; exit 1; }
@@ -102,19 +105,18 @@ echo "bzImage init_size: $init_size bytes ($((init_size >> 20)) MiB)"
 [ "$init_size" -le $((0x08000000 - 0x02000000)) ] ||
   { echo "build.sh: init_size overlaps ramboot's initrd at 0x08000000" >&2; exit 1; }
 
-case " $TARGETS " in
-*" modules "*)
-  rm -rf "$OUT/modules" "$OUT/kbuild"
-  mkdir -p "$OUT"
-  make ARCH=x86 INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
-  rm -f "$OUT"/modules/lib/modules/*/build "$OUT"/modules/lib/modules/*/source
-  if [ -f scripts/package/install-extmod-build ]; then
-    srctree=. SRCARCH=x86 CC=gcc HOSTCC=gcc MAKE=make \
-      sh scripts/package/install-extmod-build "$OUT/kbuild"
-    cp .config "$OUT/kbuild/.config"
-  fi
-  echo "modules: $OUT/modules, kbuild: $OUT/kbuild ($(cat include/config/kernel.release))"
-  ;;
-esac
+if [ -n "$MODULES_OUT" ]; then
+  make ARCH=x86 INSTALL_MOD_PATH="$MODULES_OUT" INSTALL_MOD_STRIP=1 modules_install
+  rm -f "$MODULES_OUT"/lib/modules/*/build "$MODULES_OUT"/lib/modules/*/source
+fi
+# Build tree for out-of-tree modules against this exact kernel:
+#   make -C <kbuild> ARCH=x86 M=<powervr_sgx>/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX=m modules
+if [ -n "$KBUILD_OUT" ]; then
+  [ -f scripts/package/install-extmod-build ] || { echo "no install-extmod-build in $KVER" >&2; exit 1; }
+  rm -rf "$KBUILD_OUT"
+  srctree=. SRCARCH=x86 CC=gcc HOSTCC=gcc MAKE=make \
+    sh scripts/package/install-extmod-build "$KBUILD_OUT"
+  cp .config "$KBUILD_OUT/.config"
+fi
 
 echo "built: $PWD/arch/x86/boot/bzImage"

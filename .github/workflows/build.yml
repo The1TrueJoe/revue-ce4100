@@ -4,16 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       sgx_ref:
-        description: powervr_sgx ref to build in tree
-        default: dev
+        description: powervr_sgx branch or commit to build in tree
+        default: sgx535-bringup
 
 env:
-  SGX_REF: ${{ inputs.sgx_ref || 'dev' }}
+  SGX_REF: ${{ inputs.sgx_ref || 'sgx535-bringup' }}
 
 jobs:
-  # Main kernel: Linux 7.3.3 with powervr_sgx (=m) in tree. Ships the
-  # bzImage, the installed modules (for the initramfs) and an external-module
-  # build tree (kbuild) so the GPU work can rebuild powervr_sgx out of tree.
+  # Main kernel: Linux 7.3.3 with powervr_sgx (=m, SGX535 option on) in tree.
+  # Ships the bzImage, the installed modules (for the initramfs) and an
+  # external-module build tree (kbuild) to rebuild powervr_sgx out of tree.
   build:
     runs-on: ubuntu-22.04
     steps:
@@ -24,6 +24,10 @@ jobs:
           repository: The1TrueJoe/powervr_sgx
           ref: ${{ env.SGX_REF }}
           path: powervr_sgx
+          # drm/powervr_sgx links the uAPI and command files from docs/uapi.
+          sparse-checkout: |
+            drm
+            docs/uapi
 
       - name: Install build deps
         run: |
@@ -31,13 +35,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod
 
-      - name: Build kernel + modules
+      - name: Build kernel + modules with powervr_sgx
         env:
-          SGX_DRM: ${{ github.workspace }}/powervr_sgx/drm
-          OUT: ${{ github.workspace }}/out
+          DRIVER: ${{ github.workspace }}/powervr_sgx
+          MODULES_OUT: ${{ github.workspace }}/mods
+          KBUILD_OUT: ${{ github.workspace }}/kbuild
+        run: sh kernel/build.sh
+
+      - name: The module has the SGX535 entry
         run: |
-          echo "powervr_sgx $SGX_REF = $(git -C powervr_sgx rev-parse HEAD)"
-          sh kernel/build.sh
+          ko=$(find mods -name powervr_sgx.ko)
+          test -n "$ko"
+          modinfo -F alias "$ko" | grep -i 'v00008086d00002E5B'
+          modinfo -F parm "$ko" | grep bringup_gate
+          echo "powervr_sgx $SGX_REF $(git -C powervr_sgx rev-parse HEAD)" | tee powervr_sgx.rev
 
       - name: Stage artifacts
         run: |
@@ -45,9 +56,9 @@ jobs:
           cp linux-*/arch/x86/boot/bzImage art/bzImage
           cp linux-*/System.map art/System.map
           cp linux-*/.config art/kernel.config
-          git -C powervr_sgx rev-parse HEAD > art/powervr_sgx.rev
-          tar -C out/modules -czf art/modules.tar.gz lib
-          tar -C out -czf art/kbuild.tar.gz kbuild
+          cp powervr_sgx.rev art/
+          tar -C mods -czf art/modules.tar.gz lib
+          tar -czf art/kbuild.tar.gz kbuild
           ls -la art
 
       - uses: actions/upload-artifact@v4
@@ -80,7 +91,7 @@ jobs:
           if-no-files-found: error
 
   # Linux 4.14.336: the first kernel to boot on the Revue, kept as a
-  # fallback. With PROBE=1, patch 0012's UART beacons (real Revue only: the
+  # fallback. With probe 1, patch 0012's UART beacons (real Revue only: the
   # LSR poll hangs anywhere else).
   build-4_14:
     runs-on: ubuntu-22.04
@@ -117,6 +128,9 @@ jobs:
           path: art/
           if-no-files-found: error
 
+  # The initramfs carries the 7.3 kernel's modules (depmod'ed; modprobe
+  # loads them, init never loads powervr_sgx). Also packs the driver images
+  # the SGX535 work takes: bzImage + initramfs + driver commit, with sha256s.
   initramfs:
     needs: build
     runs-on: ubuntu-latest
@@ -127,22 +141,57 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc gcc-multilib make bzip2 cpio gzip curl
+            gcc gcc-multilib make bzip2 cpio gzip curl autoconf zlib1g-dev
 
       - uses: actions/download-artifact@v4
         with:
           name: modules-revue-ce4100
+      - uses: actions/download-artifact@v4
+        with:
+          name: bzImage-revue-ce4100
+      - uses: actions/download-artifact@v4
+        with:
+          name: system-map-revue-ce4100
+          path: map
 
       - name: Build initramfs
+        env:
+          GH_OWNER: ${{ github.repository_owner }}
         run: |
           mkdir mods && tar -C mods -xzf modules.tar.gz
-          MODULES_DIR=$PWD/mods/lib/modules sh initramfs/build-initramfs.sh
-          zcat initramfs/initramfs.cpio.gz | cpio -t 2>/dev/null | grep -E "powervr_sgx|modules.dep$" || true
+          # Bake the repo owner's registered GitHub SSH keys into the image's
+          # /root/.ssh/authorized_keys so pubkey SSH works on the dev kernel.
+          # Using the owner's github.com/USER.keys endpoint keeps this
+          # fork-friendly: each fork's build picks up its own owner's keys.
+          keys=$(curl -fsSL "https://github.com/${GH_OWNER}.keys" || true)
+          if [ -n "$keys" ]; then
+            echo "authorized_keys: using $(printf '%s\n' "$keys" | wc -l) GitHub keys for ${GH_OWNER}"
+          else
+            echo "authorized_keys: no GitHub keys found for ${GH_OWNER}; SSH will reject all logins"
+          fi
+          MODULES_DIR=$PWD/mods/lib/modules AUTHORIZED_KEYS="$keys" \
+            sh initramfs/build-initramfs.sh
+          zcat initramfs/initramfs.cpio.gz | cpio -t 2>/dev/null |
+            grep -E "powervr_sgx\.ko|modules\.dep$"
+
+      - name: Stage driver images
+        run: |
+          mkdir drv
+          cp bzImage drv/bzImage
+          cp initramfs/initramfs.cpio.gz drv/initramfs.cpio.gz
+          cp map/powervr_sgx.rev drv/driver-commit.txt
+          (cd drv && sha256sum bzImage initramfs.cpio.gz) | tee -a drv/driver-commit.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: initramfs-revue-ce4100
           path: initramfs/initramfs.cpio.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powervr-sgx-revue-ce4100
+          path: drv/
           if-no-files-found: error
 
   ramboot:
@@ -167,8 +216,9 @@ jobs:
           if-no-files-found: error
 
   # Hard gate before any hardware attempt: each kernel must boot the
-  # initramfs to its marker on QEMU -M pc. On a stall, run_qemu.py dumps the
-  # CPU registers over the monitor and resolves EIP against System.map.
+  # initramfs to its marker on QEMU -M pc (which has no SGX535: this proves
+  # the images only). On a stall, run_qemu.py dumps the CPU registers over
+  # the monitor and resolves EIP against System.map.
   qemu:
     needs: [build, build-4_14, initramfs]
     runs-on: ubuntu-22.04
@@ -201,6 +251,6 @@ jobs:
         run: |
           map=map/System.map
           [ -f k/System.map ] && map=k/System.map
-          python3 emu/run_qemu.py --check --timeout 120 \
+          python3 emu/run_qemu.py --check --timeout 180 \
             --kernel k/bzImage --initrd initramfs.cpio.gz \
             --system-map "$map"

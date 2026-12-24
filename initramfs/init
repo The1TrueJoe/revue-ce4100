@@ -7,12 +7,14 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts none /dev/pts
+mount -t debugfs none /sys/kernel/debug 2>/dev/null
 
 # Installed modules (/lib/modules/<release>, with modules.dep) load on
-# demand: modprobe powervr_sgx pulls in its DRM helpers. Nothing GPU-side
-# loads at boot, so a bad driver can't cost the shell. Flat *.ko files
-# dropped straight into /lib/modules still load here.
+# demand with modprobe. Never powervr_sgx: the SGX535 board plan loads it by
+# hand, after reading the bus, so a bad driver can't cost the shell. Loose
+# *.ko files dropped straight into /lib/modules (wifi, ...) load here.
 for m in /lib/modules/*.ko; do
+    case "$m" in */powervr_sgx.ko) continue ;; esac
     [ -e "$m" ] && insmod "$m" 2>/dev/null
 done
 
@@ -23,7 +25,7 @@ ifconfig lo 127.0.0.1 up
 ifconfig eth0 up
 [ -n "$(eth0_addr)" ] \
     || udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
-    || ifconfig eth0 10.0.0.200 netmask 255.255.255.0
+    || ifconfig eth0 10.0.0.113 netmask 255.255.255.0
 echo "revue-ce4100: eth0 = $(eth0_addr)"
 
 # Network diagnostics on the console: link counters, IRQs, PHY registers,
@@ -46,12 +48,21 @@ echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
 echo "  $(cat /proc/version 2>/dev/null)"
 echo "========================================"
 
-# Interactive console over the network (telnet; swap for dropbear later).
-telnetd -l /bin/sh
+# SSH over the network (dropbear, pubkey-only). Authorized_keys is baked
+# into the image at build time; host keys are generated on first boot.
+mkdir -p /etc/dropbear
+# -R: auto-generate host keys if missing (hostkey -> /etc/dropbear/).
+# -E: log to stderr (-> kernel ring buffer).
+# -s: no password login at all (pubkey only; also matches the build config
+#     which already compiled password auth out, this is belt+braces).
+dropbear -R -E -s 2>/dev/null &
+# Telnet as a backup diagnostic channel on 23 in case SSH fails to come up.
+telnetd -l /bin/sh 2>/dev/null || true
 
-# GPU bring-up hooks, dropped in from powervr_sgx:
-#   /opt/gpu/load.sh  loads pvrsrvkm and uploads the microkernel
-#   /opt/gpu/smoke    a GLES smoke test
+# Optional GPU hooks, for later gates (powervr_sgx's microkernel and a GLES
+# smoke test). Absent for the first SGX535 probes: those run by hand.
+#   /opt/gpu/load.sh
+#   /opt/gpu/smoke
 [ -x /opt/gpu/load.sh ] && /opt/gpu/load.sh
 [ -x /opt/gpu/smoke ]   && /opt/gpu/smoke
 
