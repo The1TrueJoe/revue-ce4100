@@ -1,0 +1,63 @@
+From: openHC <joseph@telaak.dev>
+Subject: [PATCH] x86/ioapic: Drain IRQ0's vector at the local APIC when Virtual Wire fails
+
+On the Intel CE4100, check_timer() finds no IO-APIC pin for IRQ0, tries
+Virtual Wire (LINT0 in fixed mode at the ISA vector), sees it fail and
+falls back to ExtINT. The timer then works, but no IO-APIC interrupt is
+ever handled again: every level pin shows Remote IRR stuck at 1, the
+e1000 never sees link or TX completions, and the UART never receives.
+
+A tick that reached LINT0 while it was in fixed mode can still be
+pending when LVT0 is masked. Once interrupts come back on, it is
+dispatched as IRQ0 under the i8259 chip, whose ack EOIs only the 8259,
+never the local APIC. Its in-service bit stays set, the processor
+priority stays at the ISA vector's class, and every device vector
+below it (the vector allocator hands out 0x20 upwards) is blocked for
+good, while ExtINT and the high system vectors keep working.
+
+Let a pending tick through while IRQ0 is still the local APIC chip,
+whose ack does EOI, and EOI an in-service vector that is still set,
+before moving to ExtINT. With apic=verbose, the IRR/ISR state seen at
+that point is printed.
+
+--- a/arch/x86/kernel/apic/io_apic.c
++++ b/arch/x86/kernel/apic/io_apic.c
+@@ -2054,6 +2054,30 @@
+ }
+ 
+ /*
++ * Give up a fixed-mode LINT0 route for IRQ0 without leaving its vector
++ * behind at the local APIC. A tick latched there would be serviced later
++ * under the 8259 chip, whose ack never EOIs the local APIC, and the stuck
++ * in-service bit would hold the processor priority at the ISA vector,
++ * blocking every IO-APIC interrupt with a lower vector for good.
++ */
++static void __init timer_drain_lapic_vector(unsigned int vector)
++{
++	unsigned int reg = (vector & ~0x1f) >> 1;
++	u32 bit = BIT(vector & 0x1f);
++
++	/* IRQ0 still EOIs the local APIC: let a pending tick through */
++	local_irq_enable();
++	udelay(100);
++	local_irq_disable();
++
++	apic_pr_verbose("..... LAPIC vector 0x%02X IRR %d ISR %d\n", vector,
++			!!(apic_read(APIC_IRR + reg) & bit),
++			!!(apic_read(APIC_ISR + reg) & bit));
++	if (apic_read(APIC_ISR + reg) & bit)
++		apic_eoi();
++}
++
++/*
+  * This code may look a bit paranoid, but it's supposed to cooperate with
+  * a wide range of boards and BIOS bugs.  Fortunately only the timer IRQ
+  * is so screwy.  Thanks to Brian Perkins for testing/hacking this beast
+@@ -2176,6 +2200,7 @@
+ 	}
+ 	legacy_pic->mask(0);
+ 	apic_write(APIC_LVT0, APIC_LVT_MASKED | APIC_DM_FIXED | timer_irq_vector(irq_data));
++	timer_drain_lapic_vector(timer_irq_vector(irq_data));
+ 	pr_info("..... failed.\n");
+ 
+ 	pr_info("...trying to set up timer as ExtINT IRQ...\n");
