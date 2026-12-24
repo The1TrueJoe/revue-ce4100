@@ -26,6 +26,21 @@ jobs:
           KCFLAGS: -Wno-error
         run: sh kernel/build.sh
 
+      # The QEMU smoke showed in-memory data not matching link addresses
+      # (early_serial_console's slot held __ksymtab data). Log the segment
+      # layout, CET notes and the code at the first fault.
+      - name: Image layout diagnostics
+        run: |
+          cd linux-*
+          gcc --version | head -1; ld --version | head -1
+          readelf -lW vmlinux
+          readelf -SW vmlinux
+          readelf -nW vmlinux | head -40 || true
+          echo "endbr32 in vmlinux: $(objdump -d vmlinux | grep -c endbr32 || true)"
+          a=$(awk '$3=="console_unlock"{print $1}' System.map)
+          objdump -d vmlinux --start-address=0x$(printf %x $((0x$a + 0x180))) \
+            --stop-address=0x$(printf %x $((0x$a + 0x1d0)))
+
       - name: Stage artifact
         run: |
           cp linux-*/arch/x86/boot/bzImage bzImage
@@ -81,6 +96,44 @@ jobs:
           name: bzImage-revue-ce4100-probe
           path: probe/
           if-no-files-found: error
+
+  # Toolchain experiment: same kernel without Ubuntu gcc's default CET
+  # instrumentation (-fcf-protection), booted straight in QEMU.
+  qemu-nocet:
+    needs: [initramfs]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc gcc-multilib bison flex bc libelf-dev libssl-dev xz-utils kmod \
+            qemu-system-x86
+
+      - name: Build bzImage (-fcf-protection=none)
+        env:
+          TARGETS: bzImage
+          KCFLAGS: -Wno-error -fcf-protection=none
+        run: |
+          sh kernel/build.sh
+          cp linux-*/arch/x86/boot/bzImage bzImage
+          cp linux-*/System.map System.map
+          readelf -lW linux-*/vmlinux
+          echo "endbr32 in vmlinux: $(objdump -d linux-*/vmlinux | grep -c endbr32 || true)"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: initramfs-revue-ce4100
+
+      - name: QEMU boot smoke test (no CET)
+        run: |
+          python3 emu/run_qemu.py --check --timeout 120 \
+            --kernel bzImage --initrd initramfs.cpio.gz \
+            --system-map System.map
 
   initramfs:
     runs-on: ubuntu-latest
