@@ -11,7 +11,9 @@ THRE at 0xdffe0214 bit 0x20) at six points, polling THRE first:
 
   a  compressed/head_32.S startup_32, after the segment reload
   b  same file, immediately before call extract_kernel
-  c  same file, after extract_kernel returns, before the jump
+  c  same file, after extract_kernel returns (parse_elf and
+     relocations done), before the jump; prints
+     "c<jump target>:<first dword there>\r\n", all registers kept
   d  kernel/head_32.S startup_32 entry (paging off)
   e  kernel/head_32.S right after CR0.PG is set
   f  head32.c i386_start_kernel entry
@@ -89,22 +91,67 @@ Revue hardware builds should enable it.
  	call	extract_kernel	/* returns kernel location in %eax */
  	addl	$24, %esp
  
-@@ -260,6 +283,15 @@
+@@ -260,8 +283,60 @@
   * Jump to the extracted kernel.
   */
  	xorl	%ebx, %ebx
 +#ifdef CONFIG_REVUE_EARLY_UART_PROBE
-+	/* Revue probe 'c': extract_kernel returned */
-+	movl	$0xdffe0214, %edx
-+8883:	movl	(%edx), %eax
-+	testb	$0x20, %al
-+	jz	8883b
++	/*
++	 * Revue probe 'c': extract_kernel returned. Prints
++	 * "c<jump target>:<first dword there>\r\n" and preserves every
++	 * register: %eax is the jump target and %esi is boot_params.
++	 */
++	pushal
++	movl	%eax, %esi
 +	movl	$'c', %eax
-+	movl	%eax, 0xdffe0200
++	call	revue_probe_putc
++	movl	%esi, %eax
++	call	revue_probe_puthex
++	movl	$':', %eax
++	call	revue_probe_putc
++	movl	(%esi), %eax
++	call	revue_probe_puthex
++	movl	$13, %eax		/* CR */
++	call	revue_probe_putc
++	movl	$10, %eax		/* LF */
++	call	revue_probe_putc
++	popal
 +#endif
  	jmp	*%eax
  
++#ifdef CONFIG_REVUE_EARLY_UART_PROBE
++/* putc(%al) to Revue UART0; clobbers %eax, %edx, %edi */
++revue_probe_putc:
++	movl	%eax, %edi
++	movl	$0xdffe0214, %edx
++1:	movl	(%edx), %eax
++	testb	$0x20, %al
++	jz	1b
++	movl	%edi, 0xdffe0200
++	ret
++
++/* 8 hex digits of %eax; clobbers %eax, %ebx, %ecx, %edx, %edi */
++revue_probe_puthex:
++	movl	%eax, %ebx
++	movl	$8, %ecx
++1:	roll	$4, %ebx
++	movl	%ebx, %eax
++	andl	$0xf, %eax
++	cmpl	$10, %eax
++	jb	2f
++	addl	$('a' - '0' - 10), %eax
++2:	addl	$'0', %eax
++	pushl	%ecx
++	call	revue_probe_putc
++	popl	%ecx
++	decl	%ecx
++	jnz	1b
++	ret
++#endif
++
  #ifdef CONFIG_EFI_STUB
+ 	.data
+ efi32_config:
 --- a/arch/x86/kernel/head_32.S
 +++ b/arch/x86/kernel/head_32.S
 @@ -65,6 +65,20 @@
