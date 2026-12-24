@@ -15,6 +15,7 @@ No dependencies beyond python3 and qemu-system-i386.
 import argparse
 import glob
 import os
+import select
 import subprocess
 import sys
 import time
@@ -76,22 +77,31 @@ def run_check(cmd, timeout):
                          text=True, bufsize=1)
     deadline = time.time() + timeout
     found = False
+    buf = ""
     try:
-        while True:
-            if time.time() > deadline:
-                print(f"\n[run_qemu] TIMEOUT after {timeout}s without marker", flush=True)
-                break
-            line = p.stdout.readline()
-            if not line:
-                if p.poll() is not None:
+        while time.time() < deadline:
+            r, _, _ = select.select([p.stdout], [], [], 1.0)
+            if r:
+                chunk = os.read(p.stdout.fileno(), 4096)
+                if not chunk:
+                    if p.poll() is not None:
+                        break
+                    continue
+                text = chunk.decode(errors="replace")
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                buf += text
+                if MARKER in buf:
+                    found = True
+                    print(f"\n[run_qemu] marker seen: {MARKER!r}", flush=True)
                     break
-                continue
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            if MARKER in line:
-                found = True
-                print(f"\n[run_qemu] marker seen: {MARKER!r}", flush=True)
+                # Keep buffer bounded (marker is short)
+                if len(buf) > 4 * len(MARKER):
+                    buf = buf[-2 * len(MARKER):]
+            elif p.poll() is not None:
                 break
+        else:
+            print(f"\n[run_qemu] TIMEOUT after {timeout}s without marker", flush=True)
     finally:
         p.terminate()
         try:
