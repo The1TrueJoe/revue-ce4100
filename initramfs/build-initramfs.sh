@@ -9,6 +9,9 @@ set -eu
 BBVER="${BBVER:-1.36.1}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+# 64-bit time_t and off_t. The Revue's CMOS clock reads 2064, so every inode
+# gets a post-2038 ctime and a 32-bit time_t stat() fails with EOVERFLOW.
+CC32="gcc -m32 -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64"
 root="$here/root"
 cd "$here"
 
@@ -22,8 +25,8 @@ if [ ! -x "$here/busybox" ]; then
   make defconfig
   sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
   sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config   # tc fails to build
-  yes "" | make CC="gcc -m32" oldconfig >/dev/null
-  make CC="gcc -m32" -j"$JOBS"
+  yes "" | make CC="$CC32" oldconfig >/dev/null
+  make CC="$CC32" -j"$JOBS"
   cp busybox "$here/busybox"
   cd "$here"
 fi
@@ -44,8 +47,8 @@ if [ ! -x "$here/dropbear" ]; then
 #define DROPBEAR_SVR_PUBKEY_AUTH 1
 #define DROPBEAR_CLI_PASSWORD_AUTH 0
 OPTS
-  CC="gcc -m32" LDFLAGS="-static" ./configure --host=i686-linux --disable-zlib --disable-syslog
-  make CC="gcc -m32" LDFLAGS="-static" -j"$JOBS" PROGRAMS="dropbear dropbearkey"
+  CC="$CC32" LDFLAGS="-static" ./configure --host=i686-linux --disable-zlib --disable-syslog
+  make CC="$CC32" LDFLAGS="-static" -j"$JOBS" PROGRAMS="dropbear dropbearkey"
   cp dropbear "$here/dropbear"
   cp dropbearkey "$here/dropbearkey"
   cd "$here"
@@ -60,7 +63,7 @@ install -m 0755 "$here/dropbear" "$root/bin/dropbear"
 install -m 0755 "$here/dropbearkey" "$root/bin/dropbearkey"
 install -m 0755 "$here/init" "$root/init"
 install -m 0755 "$here/udhcpc.script" "$root/etc/udhcpc.script"
-gcc -m32 -static -Os -Wall -o "$root/bin/miireg" "$here/miireg.c"
+$CC32 -static -Os -Wall -o "$root/bin/miireg" "$here/miireg.c"
 
 # Minimal passwd/group so dropbear can resolve root.
 mkdir -p "$root/root/.ssh"

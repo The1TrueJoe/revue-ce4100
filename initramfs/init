@@ -43,8 +43,14 @@ fi
 echo "------------------"
 
 # Boot-success marker (grepped by emu/run_qemu.py and the QEMU CI smoke job).
+# Only when exec'd tools can stat (a 32-bit time_t libc gets EOVERFLOW on
+# post-2038 inode times) and /proc is up.
 echo "========================================"
-echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
+if ls -l /init >/dev/null && [ -r /proc/version ]; then
+    echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
+else
+    echo "REVUE-CE4100 RAMBOOT USERSPACE BROKEN"
+fi
 echo "  $(cat /proc/version 2>/dev/null)"
 echo "========================================"
 

@@ -60,6 +60,8 @@ def build_cmd(a):
         "-kernel", a.kernel,
         "-append", append,
         "-no-reboot",
+        # The Revue's CMOS clock reads 2064: boot past 2038 like it does.
+        "-rtc", f"base={a.rtc_base}",
         # Exercise the e1000 path the real box uses (QEMU e1000 = 8086:100e).
         "-netdev", "user,id=n0",
         "-device", "e1000,netdev=n0",
@@ -239,6 +241,8 @@ def main():
     ap.add_argument("--kernel", default=None)
     ap.add_argument("--initrd", default=None)
     ap.add_argument("--append", default=None)
+    ap.add_argument("--rtc-base", default="2064-03-05T16:00:00",
+                    help="QEMU -rtc base (default past 2038, as on the Revue)")
     ap.add_argument("--check", action="store_true",
                     help="headless; exit 0 iff the boot marker appears")
     ap.add_argument("--timeout", type=int, default=120)
