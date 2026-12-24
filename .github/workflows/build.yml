@@ -5,9 +5,9 @@ on:
 
 jobs:
   build:
-    # Linux 3.18 pre-dates ubuntu-latest's toolchain. 22.04 (gcc-11) builds
-    # 3.18.140 with only cosmetic warnings; gcc-12+ on 24.04 breaks the
-    # build with hard errors (-Werror=array-bounds and friends).
+    # ubuntu-22.04 ships gcc-11, which builds 4.14.x cleanly. gcc-12+ on
+    # 24.04 has reintroduced -Werror=array-bounds and friends on some LTS
+    # backports, so pin here until a greener day.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -23,8 +23,6 @@ jobs:
       - name: Build bzImage
         env:
           TARGETS: bzImage
-          # Belt-and-braces: silence any -Werror the 3.18 tree still has
-          # against gcc-11 warnings that didn't exist in 2014.
           KCFLAGS: -Wno-error
         run: sh kernel/build.sh
 
@@ -82,15 +80,12 @@ jobs:
     needs: [build, initramfs]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
-    # The 3.18 bzImage is dead-silent on QEMU's -M pc regardless of QEMU
-    # version (6.2 / 7.2 / 10.2 all tried), baked cmdline (every permutation
-    # from fully disabled through earlyprintk=serial,ttyS0 through earlycon),
-    # and console settings. The bzImage itself builds cleanly, boots on real
-    # Revue hardware is the test that matters, and the ramboot handoff is
-    # what this whole tree exists to prove. Don't block the artifact pipeline
-    # on this smoke; track-but-allow-failure until someone has a day to
-    # bisect what 3.18's i386 boot wants from a modern QEMU PC.
-    continue-on-error: true
+    # Hard gate: PR #5's hardware trial showed the stock-side chain works,
+    # but the kernel dies silently after the jump. Since the same bzImage
+    # was silent on QEMU -M pc too, we now treat QEMU print as a precondition
+    # for any more hardware attempts. With the retarget to 4.14 LTS this
+    # should pass; keep continue-on-error off so a regression is visible.
+    continue-on-error: false
     steps:
       - uses: actions/checkout@v4
 
