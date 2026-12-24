@@ -1,36 +1,69 @@
 From: openHC <joseph@telaak.dev>
-Subject: [PATCH] 8250_early: force UART_IER_UUE on earlycon init
+Subject: [PATCH] 8250_early: force UART_IER_UUE; give up on a UART that never drains
 
-Intel CE4100 (Sodaville) has a PXA-derived XScale 8250 whose TX pin is
-gated by UART_IER_UUE (bit 6 of IER). If UUE is 0 the UART clock is
-disabled and nothing comes out, even though all other writes succeed.
+Intel CE4100 (Sodaville) has a PXA-derived XScale 8250 whose TX is
+gated by UART_IER_UUE (IER bit 6). 4.14 writes `ier & UART_IER_UUE`,
+which keeps UUE only if firmware left it set; the Revue's stock kernel
+leaves it clear, so earlycon would emit nothing. Force UUE on at both
+IER writes. IER bit 6 is reserved on a PC 16550, so this is harmless
+elsewhere.
 
-4.14's early_serial8250_setup() already does `ier & UART_IER_UUE`, which
-preserves UUE if the firmware set it. On the Revue the stock 2.6.35
-kernel leaves UUE cleared at the moment ramboot takes over, so earlycon
-sees nothing. Force UUE on at both writes (init_port, and the already-
-initialised fast path) so the XScale UART clock is enabled before any
-character is sent.
-
-Harmless on standard 16550: IER bit 6 is reserved on PC-class UARTs.
+Also bound the THRE/TEMT wait in serial_putc. The Revue cmdline names
+UART0 by MMIO address; under QEMU -M pc nothing decodes that address,
+LSR never reports empty, and the unbounded loop hangs boot on the first
+character. After EARLY_TX_SPINS polls the port is marked dead and later
+characters are dropped. One character takes ~87 us at 115200, far below
+the bound, so a live UART is never affected.
 
 --- a/drivers/tty/serial/8250/8250_early.c
 +++ b/drivers/tty/serial/8250/8250_early.c
-@@ -122,7 +122,7 @@ static void __init init_port(struct earlycon_device *device)
-
+@@ -89,16 +89,29 @@
+ 
+ #define BOTH_EMPTY (UART_LSR_TEMT | UART_LSR_THRE)
+ 
++/* Far longer than one character at any baud the early console uses */
++#define EARLY_TX_SPINS	1000000
++
++static bool early_tx_dead;
++
+ static void serial_putc(struct uart_port *port, int c)
+ {
+-	unsigned int status;
++	unsigned int status, n;
+ 
++	if (early_tx_dead)
++		return;
++
+ 	serial8250_early_out(port, UART_TX, c);
+ 
+-	for (;;) {
++	for (n = 0; ; n++) {
+ 		status = serial8250_early_in(port, UART_LSR);
+ 		if ((status & BOTH_EMPTY) == BOTH_EMPTY)
+ 			break;
++		if (n == EARLY_TX_SPINS) {
++			/* No UART here (or it is wedged): stop, don't hang boot */
++			early_tx_dead = true;
++			break;
++		}
+ 		cpu_relax();
+ 	}
+ }
+@@ -121,7 +134,7 @@
+ 
  	serial8250_early_out(port, UART_LCR, 0x3);	/* 8n1 */
  	ier = serial8250_early_in(port, UART_IER);
 -	serial8250_early_out(port, UART_IER, ier & UART_IER_UUE); /* no interrupt */
 +	serial8250_early_out(port, UART_IER, UART_IER_UUE); /* no interrupt, UUE on for XScale */
  	serial8250_early_out(port, UART_FCR, 0);	/* no fifo */
  	serial8250_early_out(port, UART_MCR, 0x3);	/* DTR + RTS */
-
-@@ -148,7 +148,7 @@ int __init early_serial8250_setup(struct earlycon_device *device,
-
+ 
+@@ -147,7 +160,7 @@
+ 
  		/* assume the device was initialized, only mask interrupts */
  		ier = serial8250_early_in(port, UART_IER);
 -		serial8250_early_out(port, UART_IER, ier & UART_IER_UUE);
 +		serial8250_early_out(port, UART_IER, UART_IER_UUE);
  	} else
  		init_port(device);
-
+ 
