@@ -55,10 +55,10 @@ if [ -n "$DRIVER" ]; then
     echo 'obj-$(CONFIG_SGX545_CE) += sgx/' >> drivers/gpu/drm/Makefile
 fi
 
-# Belt-and-braces -fcommon in case a stray tentative-definition file slips
-# through. 4.14 is mostly clean under gcc-10+, but a backported LTS patch
-# can reintroduce a conflict on obscure archs; this costs nothing.
-export KCFLAGS="${KCFLAGS:-} -fcommon"
+# Never build the kernel with -fcommon: x86's linker script has no
+# *(COMMON), so COMMON symbols land after __bss_stop and head_32.S never
+# zeroes them (they keep decompressor leftovers, and the kernel dies
+# before any console). The bss check after the build enforces this.
 
 make ARCH=x86 i386_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$here/revue_ce4100.config"
@@ -77,5 +77,21 @@ grep -E "^(# )?CONFIG_(SERIAL_8250|SERIAL_EARLYCON|SERIAL_CORE|EARLY_PRINTK|PRIN
 echo "=== end ==="
 
 make ARCH=x86 -j"$JOBS" $TARGETS
+
+# Every .bss symbol must lie inside [__bss_start, __bss_stop), the range
+# head_32.S clears; only .brk may follow.
+awk '
+  $3 == "__bss_stop" { stop = $1 }
+  $3 == "__brk_base" { brk = $1 }
+  { a[NR] = $1; t[NR] = $2; n[NR] = $3 }
+  END {
+    bad = 0
+    for (i = 1; i <= NR; i++)
+      if (t[i] ~ /^[bB]$/ && n[i] != "__bss_stop" && a[i] >= stop && a[i] < brk) {
+        if (bad < 10) print "uncleared bss: " a[i] " " n[i]
+        bad++
+      }
+    if (bad) { print bad " symbols past __bss_stop"; exit 1 }
+  }' System.map
 
 echo "built: $PWD/arch/x86/boot/bzImage"
