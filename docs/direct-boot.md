@@ -45,7 +45,7 @@ exploitee.rs Revue wiki pages, and our own box notes. Items marked
 |---|---|---|---|---|---|
 | 0 | CE41xx boot ROM + on-die security processor | mask ROM | Decrypts and verifies CEFDK stage 1 (hardware root of trust, fused) | None known | None known. No published recovery or netboot mode in the CE4100 ROM |
 | 1 | Intel CEFDK stage 1 | Raw SLC NAND, `cefdk` partition (mtd1) *(pending)* | Verifies and decrypts stage 2 | None seen on UART0 | None known |
-| 2 | Intel CEFDK stage 2 (Logitech uses Intel's stage 2; Sony replaced it with "NBL") | Raw SLC NAND, `cefdk` and/or `cefdk-config` *(pending)* | **Verifies the kernel partition** before jumping | None seen on UART0 *(pending: how the cold-boot capture was done)* | Recovery kernel (mtd6) through the recovery button. No USB or TFTP boot is known on the Revue |
+| 2 | Intel CEFDK stage 2 (Logitech uses Intel's stage 2; Sony replaced it with "NBL") | Raw SLC NAND, `cefdk` and/or `cefdk-config` *(pending)* | **Verifies the kernel partition** before jumping | None on UART0: a cold power-on capture at 1 MS/s shows nothing | Recovery kernel (mtd6) through the recovery button. No USB or TFTP boot is known on the Revue |
 | 3 | Linux 2.6.35.14 (stock, signed) | `kernel` partition (mtd7, 5 MB) | Enforces signed modules. Marks every partition read-only except `/data` and `/cache` | Kernel cmdline has an empty `console=`, so it prints nothing | None. Built without `CONFIG_KEXEC` |
 | 4 | Android 3.2 init + userspace | `boot` (rootfs) and `system` partitions | On Revue, none known at boot. GTVHacker lists the init hash and signed `init.rc` as **Sony-only** steps. The exploitee wiki lists "signed /system, /boot" as hurdles, which may refer to OTA packages *(pending)* | adb over the LAN (uid 2000) once "Remote debugging" is on | Recovery applies only RSA-signed `update.zip` files. Honeycomb removed the manual-update menu |
 
@@ -246,11 +246,12 @@ read-only.
   - the `init.rc` service and exec lines (any hook that runs from `/data`?)
   - permissions of `/data/local/tmp`
   - `BOOT_COMPLETED` receivers
-- **Set B (UART):**
-  - How was "CEFDK prints nothing" captured? It needs to be from cold
-    power-on, at 115200 and 9600.
-  - Optional: one cold boot with key bursts (Enter, Ctrl-C, space, Escape)
-    on DIO1 while capturing DIO0.
+- **Set B (UART): answered.** An AD2 sampled all pads at 1 MS/s from
+  before the Bench2 plug switched on, through Android boot, and decoded at
+  115200 and other rates. Nothing appeared on any pad, from CEFDK or the
+  kernel. The same pads carry our 7.3.3 earlycon at `0xdffe0200`, so the
+  wiring is proven. Still optional: one cold boot with key bursts (Enter,
+  Ctrl-C, space, Escape) on DIO1 while capturing DIO0.
 - **Set C (needs the kernel handoff and Joseph's OK):** stream mtd0, 1, 2,
   3, 5, 6 and 7 to the Mac with `busybox nc`, never to `/data`. Offline
   analysis then answers whether the CEFDK shell is compiled in, whether
