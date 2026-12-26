@@ -7,7 +7,7 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends ca-certificates curl git python3 \
-  cmake ninja-build g++ xz-utils libegl-dev libgles-dev cargo
+  cmake ninja-build g++ pkgconf xz-utils libegl-dev libgles-dev cargo
 
 S=/w/powervr_sgx
 B=/w/build/mesa
