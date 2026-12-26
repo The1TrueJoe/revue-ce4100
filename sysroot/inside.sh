@@ -28,6 +28,7 @@ EOF
 apt-get update
 apt-get install -y --no-install-recommends \
   /in/mesa-sgx_*_i386.deb mesa-utils-bin \
+  libxcb-shm0 \
   gcc libc6-dev libegl-dev libgles-dev
 
 for c in sgx_eglinfo sgx_readback_deep; do
@@ -41,13 +42,20 @@ for b in eglinfo es2_info es2tri; do
   ln -sf $b.i386-linux-gnu /usr/bin/$b
 done
 
-# Every client and the sgx vendor must resolve against what's left (ldd went
-# with libc-dev-bin; ask the loader).
-miss=$(for f in /usr/local/bin/sgx_* /usr/bin/eglinfo.i386-linux-gnu \
+# Every client and every /opt/sgx library must resolve against what's left.
+# ldd went with libc-dev-bin, so trace with the loader the way ldd does; a
+# trace that fails or never reaches libc counts as unresolved.
+bad=0
+for f in /usr/local/bin/sgx_* /usr/bin/eglinfo.i386-linux-gnu \
     /opt/sgx/lib/i386-linux-gnu/*.so* /opt/sgx/lib/i386-linux-gnu/*/*.so; do
-  /lib/ld-linux.so.2 --list "$f" 2>&1 | sed "s|^|$f: |"
-done | grep 'not found' || true)
-[ -z "$miss" ] || { echo "unresolved: $miss" >&2; exit 1; }
+  [ -L "$f" ] && continue
+  out=$(LD_TRACE_LOADED_OBJECTS=1 /lib/ld-linux.so.2 "$f" 2>&1) || {
+    echo "$f: trace failed: $out" >&2; bad=1; continue; }
+  case $out in *"not found"*) echo "$f: $out" | grep 'not found' >&2; bad=1 ;; esac
+  case $out in *libc.so.6*) ;; *) echo "$f: no libc in trace: $out" >&2; bad=1 ;; esac
+  echo "ok $f ($(echo "$out" | wc -l) libs)"
+done
+[ $bad = 0 ] || exit 1
 ! dpkg -s libllvm19 >/dev/null 2>&1 || { echo "libllvm19 got in" >&2; exit 1; }
 
 dpkg-query -W -f '${Installed-Size}\t${Package}\t${Version}\n' | sort -n \
