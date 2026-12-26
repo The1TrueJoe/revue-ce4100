@@ -5,10 +5,10 @@ on:
     inputs:
       sgx_ref:
         description: powervr_sgx branch or commit to build in tree
-        default: sgx535-bringup
+        default: core/sgx535/kernel
 
 env:
-  SGX_REF: ${{ inputs.sgx_ref || 'sgx535-bringup' }}
+  SGX_REF: ${{ inputs.sgx_ref || 'core/sgx535/kernel' }}
 
 jobs:
   # Main kernel: Linux 7.3.3 with powervr_sgx (=m, SGX535 option on) in tree.
@@ -58,7 +58,7 @@ jobs:
           ko=$(find mods -name powervr_sgx.ko)
           test -n "$ko"
           modinfo -F alias "$ko" | grep -i 'v00008086d00002E5B'
-          modinfo -F parm "$ko" | grep bringup_gate
+          modinfo -F parm "$ko" | grep "^sgx535:"
           echo "powervr_sgx $SGX_REF $(git -C powervr_sgx rev-parse HEAD)" | tee powervr_sgx.rev
 
       - name: Stage artifacts

@@ -37,7 +37,7 @@ step (kernel, initramfs) is ours.
 Linux 7.3.3, i686, the version `powervr_sgx`'s CI builds against. The GPU runs
 on `powervr_sgx`, the open driver, not the vendor DDK: `kernel/build.sh` with
 `DRIVER=` drops it in as a module with its SGX535 option on (the `build` CI
-job does this from powervr_sgx's `sgx535-bringup` branch). Linux 4.14.336,
+job does this from powervr_sgx's `core/sgx535/kernel` branch). Linux 4.14.336,
 the first kernel to boot on the Revue, is kept as a fallback
 (`KVER=4.14.336`); carried patches live in `kernel/patches/<major.minor>/`.
 
