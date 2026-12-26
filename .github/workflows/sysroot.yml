@@ -32,7 +32,7 @@ jobs:
           MESA_RUN: ${{ inputs.mesa_run }}
           MESA_BRANCH: ${{ inputs.mesa_branch || 'core/sgx535/mesa' }}
           CLIENTS_REF: ${{ inputs.clients_ref }}
-          CLIENTS: sgx_eglinfo sgx_readback_deep sgx_gles2_tri sgx_gles2_fs
+          CLIENTS: sgx_eglinfo sgx_readback_deep sgx_gles2_tri sgx_gles2_fs sgx_hwt530
         run: |
           run=$MESA_RUN
           [ -n "$run" ] || run=$(gh run list --repo The1TrueJoe/powervr_sgx \
