@@ -1,0 +1,52 @@
+name: sysroot
+
+# Debian trixie i386 sysroot with powervr_sgx's Mesa and GLES2 test clients,
+# for a chroot on the Revue's tmpfs (headless: surfaceless/GBM). See
+# sysroot/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_run:
+        description: powervr_sgx mesa-debian run ID (blank = latest green on mesa_branch)
+        default: ''
+      mesa_branch:
+        description: powervr_sgx branch for the latest green mesa-debian run
+        default: core/sgx535/mesa
+  push:
+    paths:
+      - sysroot/**
+      - .github/workflows/sysroot.yml
+
+jobs:
+  sysroot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the Mesa deb and the client sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESA_RUN: ${{ inputs.mesa_run }}
+          MESA_BRANCH: ${{ inputs.mesa_branch || 'core/sgx535/mesa' }}
+        run: |
+          run=$MESA_RUN
+          [ -n "$run" ] || run=$(gh run list --repo The1TrueJoe/powervr_sgx \
+            --workflow mesa-debian.yml --branch "$MESA_BRANCH" --status success \
+            -L 1 --json databaseId -q '.[0].databaseId')
+          sha=$(gh api "repos/The1TrueJoe/powervr_sgx/actions/runs/$run" -q .head_sha)
+          gh run download "$run" --repo The1TrueJoe/powervr_sgx -n mesa-sgx-i386 -D in
+          for c in sgx_eglinfo sgx_readback_deep; do
+            gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/The1TrueJoe/powervr_sgx/contents/mesa/tests/$c.c?ref=$sha" > in/$c.c
+          done
+          echo "powervr_sgx mesa-debian run $run, $sha, $(ls in/*.deb | xargs -n1 basename)" | tee in/source.txt
+
+      - name: Build the sysroot
+        run: sh sysroot/build-sysroot.sh in out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sysroot-sgx-i386
+          path: out/
+          compression-level: 0
+          if-no-files-found: error
