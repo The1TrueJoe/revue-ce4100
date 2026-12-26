@@ -3,35 +3,102 @@
 # Priority is a network console over the wired e1000 NIC, then GPU bring-up.
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
 
+# The CMOS reads 2064, and 32-bit time_t programs (Debian i386 chroots) fail
+# with EOVERFLOW on files stamped past 2038. Start from the image's build
+# time instead. The CMOS isn't written: RTC_SYSTOHC is off, nothing syncs.
+[ "$(date +%s)" -gt 2147483647 ] && date -u -s "@$(cat /etc/build-epoch)" >/dev/null
+
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts none /dev/pts
+mount -t debugfs none /sys/kernel/debug 2>/dev/null
 
-# Load any modules shipped in the image (GPU driver, wifi, ...).
+# Installed modules (/lib/modules/<release>, with modules.dep) load on
+# demand with modprobe. Never powervr_sgx: the SGX535 board plan loads it by
+# hand, after reading the bus, so a bad driver can't cost the shell. Loose
+# *.ko files dropped straight into /lib/modules (wifi, ...) load here.
 for m in /lib/modules/*.ko; do
+    case "$m" in */powervr_sgx.ko) continue ;; esac
     [ -e "$m" ] && insmod "$m" 2>/dev/null
 done
 
-# Wired NIC first: Intel CE4100 GbE (e1000). DHCP, static fallback.
+# Wired NIC first: Intel CE4100 GbE (e1000). A kernel ip= (static) wins;
+# else DHCP, then a static fallback.
+eth0_addr() { ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p'; }
 ifconfig lo 127.0.0.1 up
 ifconfig eth0 up
-udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
-    || ifconfig eth0 10.0.0.200 netmask 255.255.255.0
-echo "revue-ce4100: eth0 = $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')"
+[ -n "$(eth0_addr)" ] \
+    || udhcpc -i eth0 -t 5 -n -q -s /etc/udhcpc.script 2>/dev/null \
+    || ifconfig eth0 10.0.0.113 netmask 255.255.255.0
+echo "revue-ce4100: eth0 = $(eth0_addr)"
+
+# Network diagnostics on the console: link counters, IRQs, PHY registers,
+# and the MAC's CTRL (0x0) and STATUS (0x8), read from BAR 0.
+net_diag() {
+    echo "---- net diag ($1) ----"
+    ip link show eth0
+    grep -E "Inter|face|eth0" /proc/net/dev
+    grep -E "CPU|eth0|e1000" /proc/interrupts
+    miireg eth0
+    bar0=$(head -n1 /sys/class/net/eth0/device/resource 2>/dev/null | cut -d' ' -f1)
+    if [ -n "$bar0" ] && [ "$((bar0))" -ne 0 ]; then
+        echo "MAC CTRL   = $(devmem $((bar0 + 0x0)) 32)"
+        echo "MAC STATUS = $(devmem $((bar0 + 0x8)) 32)"
+    fi
+    echo "------------------"
+}
+
+# The first link sometimes passed no RX on 7.3.3 (carrier up, TX counting,
+# RX 0) until a down/up. Patch 0016 should fix it; this stays as the
+# fallback, with a diag dump of the dead state first. A down drops the
+# default route, so put it back.
+gw=$(ip route | sed -n 's/^default via \([0-9.]*\).*/\1/p')
+if [ -n "$gw" ] && ! ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then
+    echo "revue-ce4100: no reply from $gw, bouncing eth0"
+    net_diag "before bounce"
+    ip link set eth0 down
+    ip link set eth0 up
+    i=0
+    while [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" != 1 ] && [ $i -lt 10 ]; do
+        sleep 1; i=$((i + 1))
+    done
+    ip route add default via "$gw" dev eth0 2>/dev/null
+    if ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then
+        echo "revue-ce4100: $gw answers after the bounce"
+    else
+        echo "revue-ce4100: still no reply from $gw"
+    fi
+fi
+
+net_diag "boot"
 
 # Boot-success marker (grepped by emu/run_qemu.py and the QEMU CI smoke job).
+# Only when exec'd tools can stat (a 32-bit time_t libc gets EOVERFLOW on
+# post-2038 inode times) and /proc is up.
 echo "========================================"
-echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
+if ls -l /init >/dev/null && [ -r /proc/version ]; then
+    echo "REVUE-CE4100 RAMBOOT USERSPACE OK"
+else
+    echo "REVUE-CE4100 RAMBOOT USERSPACE BROKEN"
+fi
 echo "  $(cat /proc/version 2>/dev/null)"
 echo "========================================"
 
-# Interactive console over the network (telnet; swap for dropbear later).
-telnetd -l /bin/sh
+# SSH over the network (dropbear, pubkey-only). Authorized_keys and the
+# host keys are baked into the image at build time.
+# -R: generate any host key type the image lacks. This build has no -E or -s (syslog
+# and password auth are compiled out, so it logs to stderr and is
+# pubkey-only anyway). dropbear forks into the background itself.
+mkdir -p /etc/dropbear
+dropbear -R -p 22 || echo "revue-ce4100: dropbear failed (rc $?)"
+# Telnet as a backup diagnostic channel on 23 in case SSH fails to come up.
+telnetd -l /bin/sh 2>/dev/null || true
 
-# GPU bring-up hooks, dropped in from powervr_sgx:
-#   /opt/gpu/load.sh  loads pvrsrvkm and uploads the microkernel
-#   /opt/gpu/smoke    a GLES smoke test
+# Optional GPU hooks, for later gates (powervr_sgx's microkernel and a GLES
+# smoke test). Absent for the first SGX535 probes: those run by hand.
+#   /opt/gpu/load.sh
+#   /opt/gpu/smoke
 [ -x /opt/gpu/load.sh ] && /opt/gpu/load.sh
 [ -x /opt/gpu/smoke ]   && /opt/gpu/smoke
 

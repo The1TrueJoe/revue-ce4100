@@ -1,0 +1,86 @@
+From: openHC <joseph@telaak.dev>
+Subject: [PATCH] e1000: resolve RTL8201N speed and duplex from autonegotiation
+
+On the CE4100 the MAC is forced to the speed and duplex the PHY reports,
+and for the RTL8201N e1000_config_mac_to_phy() takes them from the
+control register (BMCR). That register is what the PHY was last set to,
+which only matches the negotiated link once the PHY has updated it. On
+the first link after probe the MAC can be forced to a speed the PHY did
+not negotiate: carrier is up and TX counts, but RMII passes no frame in,
+until a down/up runs the sequence again.
+
+Resolve the link the standard way when autonegotiation is on and
+complete: the highest common ability of the advertisement and link
+partner registers, in the IEEE 802.3 annex 28B order. Keep BMCR for a
+forced link, or when nothing is in common yet.
+
+--- a/drivers/net/ethernet/intel/e1000/e1000_hw.c
++++ b/drivers/net/ethernet/intel/e1000/e1000_hw.c
+@@ -1892,6 +1892,58 @@
+ 
+ 	ew32(TCTL, tctl);
+ 	E1000_WRITE_FLUSH();
++}
++
++/**
++ * e1000_8201_resolve - speed and duplex of an RTL8201N link
++ * @hw: Struct containing variables accessed by shared code
++ * @ctrl: returns RTL_PHY_CTRL_SPD_100 and RTL_PHY_CTRL_FD as resolved
++ *
++ * With autonegotiation complete, resolve the link from the advertised and
++ * link partner abilities, as IEEE 802.3 annex 28B orders them.  The speed
++ * and duplex bits of the control register can still hold their old values
++ * when the link first comes up, which forces the MAC to the wrong RMII
++ * speed and no frame is received.  Fall back to the control register when
++ * autonegotiation is off or not yet complete.
++ */
++static s32 e1000_8201_resolve(struct e1000_hw *hw, u16 *ctrl)
++{
++	u16 bmsr, adv, lpa, common;
++	s32 ret_val;
++
++	ret_val = e1000_read_phy_reg(hw, PHY_CTRL, ctrl);
++	if (ret_val)
++		return ret_val;
++	if (!(*ctrl & MII_CR_AUTO_NEG_EN))
++		return E1000_SUCCESS;
++
++	ret_val = e1000_read_phy_reg(hw, PHY_STATUS, &bmsr);
++	if (ret_val)
++		return ret_val;
++	if (!(bmsr & MII_SR_AUTONEG_COMPLETE))
++		return E1000_SUCCESS;
++
++	ret_val = e1000_read_phy_reg(hw, PHY_AUTONEG_ADV, &adv);
++	if (ret_val)
++		return ret_val;
++	ret_val = e1000_read_phy_reg(hw, PHY_LP_ABILITY, &lpa);
++	if (ret_val)
++		return ret_val;
++
++	common = adv & lpa;
++	if (!(common & (NWAY_AR_100TX_FD_CAPS | NWAY_AR_100TX_HD_CAPS |
++			NWAY_AR_10T_FD_CAPS | NWAY_AR_10T_HD_CAPS)))
++		return E1000_SUCCESS;
++
++	*ctrl &= ~(RTL_PHY_CTRL_SPD_100 | RTL_PHY_CTRL_FD);
++	if (common & NWAY_AR_100TX_FD_CAPS)
++		*ctrl |= RTL_PHY_CTRL_SPD_100 | RTL_PHY_CTRL_FD;
++	else if (common & NWAY_AR_100TX_HD_CAPS)
++		*ctrl |= RTL_PHY_CTRL_SPD_100;
++	else if (common & NWAY_AR_10T_FD_CAPS)
++		*ctrl |= RTL_PHY_CTRL_FD;
++
++	return E1000_SUCCESS;
+ }
+ 
+ /**
+@@ -1923,7 +1975,7 @@
+ 
+ 	switch (hw->phy_type) {
+ 	case e1000_phy_8201:
+-		ret_val = e1000_read_phy_reg(hw, PHY_CTRL, &phy_data);
++		ret_val = e1000_8201_resolve(hw, &phy_data);
+ 		if (ret_val)
+ 			return ret_val;
+ 

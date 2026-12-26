@@ -1,0 +1,69 @@
+From: openHC <joseph@telaak.dev>
+Subject: [PATCH] 8250_early: force UART_IER_UUE; give up on a UART that never drains
+
+Intel CE4100 (Sodaville) has a PXA-derived XScale 8250 whose TX is
+gated by UART_IER_UUE (IER bit 6). The kernel writes `ier & UART_IER_UUE`,
+which keeps UUE only if firmware left it set; the Revue's stock kernel
+leaves it clear, so earlycon would emit nothing. Force UUE on at both
+IER writes. IER bit 6 is reserved on a PC 16550, so this is harmless
+elsewhere.
+
+Also bound the THRE/TEMT wait in serial_putc. The Revue cmdline names
+UART0 by MMIO address; under QEMU -M pc nothing decodes that address,
+LSR never reports empty, and the unbounded loop hangs boot on the first
+character. After EARLY_TX_SPINS polls the port is marked dead and later
+characters are dropped. One character takes ~87 us at 115200, far below
+the bound, so a live UART is never affected.
+
+--- a/drivers/tty/serial/8250/8250_early.c
++++ b/drivers/tty/serial/8250/8250_early.c
+@@ -83,16 +83,29 @@
+ 	}
+ }
+ 
++/* Far longer than one character at any baud the early console uses */
++#define EARLY_TX_SPINS	1000000
++
++static bool early_tx_dead;
++
+ static void serial_putc(struct uart_port *port, unsigned char c)
+ {
+-	unsigned int status;
++	unsigned int status, n;
+ 
++	if (early_tx_dead)
++		return;
++
+ 	serial8250_early_out(port, UART_TX, c);
+ 
+-	for (;;) {
++	for (n = 0; ; n++) {
+ 		status = serial8250_early_in(port, UART_LSR);
+ 		if (uart_lsr_tx_empty(status))
+ 			break;
++		if (n == EARLY_TX_SPINS) {
++			/* No UART here (or it is wedged): stop, don't hang boot */
++			early_tx_dead = true;
++			break;
++		}
+ 		cpu_relax();
+ 	}
+ }
+@@ -137,7 +150,7 @@
+ 
+ 	serial8250_early_out(port, UART_LCR, UART_LCR_WLEN8);		/* 8n1 */
+ 	ier = serial8250_early_in(port, UART_IER);
+-	serial8250_early_out(port, UART_IER, ier & UART_IER_UUE); /* no interrupt */
++	serial8250_early_out(port, UART_IER, UART_IER_UUE); /* no interrupt, UUE on for XScale */
+ 	serial8250_early_out(port, UART_FCR, 0);	/* no fifo */
+ 	serial8250_early_out(port, UART_MCR, UART_MCR_DTR | UART_MCR_RTS);
+ 
+@@ -163,7 +176,7 @@
+ 
+ 		/* assume the device was initialized, only mask interrupts */
+ 		ier = serial8250_early_in(port, UART_IER);
+-		serial8250_early_out(port, UART_IER, ier & UART_IER_UUE);
++		serial8250_early_out(port, UART_IER, UART_IER_UUE);
+ 	} else
+ 		init_port(device);
+ 
