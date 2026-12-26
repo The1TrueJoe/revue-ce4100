@@ -12,7 +12,7 @@ Package: sgx-vendor-provides
 Version: 1
 Architecture: i386
 Maintainer: revue-ce4100 CI <ci@localhost>
-Provides: libgbm1, libglx-vendor, libegl-vendor
+Provides: libgbm1, libegl-mesa0, libglx-mesa0, libglx-vendor, libegl-vendor
 Conflicts: libgbm1, mesa-libgallium, libglx-mesa0, libegl-mesa0
 Description: mesa-sgx stands in for Debian's gbm and Mesa vendors
 EOF
