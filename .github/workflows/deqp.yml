@@ -10,7 +10,7 @@ on:
         default: core/sgx535/mesa
   push:
     paths:
-      - sysroot/deqp-inside.sh
+      - deqp/inside.sh
       - .github/workflows/deqp.yml
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
 
       - name: Build dEQP-GLES2 in i386 Debian trixie
         run: |
-          cp sysroot/deqp-inside.sh w/
+          cp deqp/inside.sh w/deqp-inside.sh
           docker run --rm --platform linux/386 -v "$PWD/w:/w" \
             i386/debian:trixie sh /w/deqp-inside.sh
 

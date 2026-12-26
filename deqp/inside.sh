@@ -13,6 +13,7 @@ S=/w/powervr_sgx
 B=/w/build/mesa
 W=/w/build/deqp
 . "$S/mesa/VERSION"
+git config --global --add safe.directory "$S"   # checked out by the runner's user
 
 # Mesa CI's scripts name the CTS release, backports and patches.
 mkdir -p "$B"
