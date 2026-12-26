@@ -2,7 +2,7 @@
 
 A Debian trixie i386 root with powervr_sgx's Mesa (the `mesa-sgx` deb,
 installed in `/opt/sgx` as the `sgx` glvnd EGL vendor) and the test clients
-`sgx_eglinfo`, `sgx_readback_deep`, `sgx_gles2_tri` (in `/usr/local/bin`) and Debian's
+`sgx_eglinfo`, `sgx_readback_deep`, `sgx_gles2_tri`, `sgx_gles2_fs` (in `/usr/local/bin`) and Debian's
 `eglinfo`. Docs, locales and apt are stripped. The `sysroot` workflow builds
 it as the `sysroot-sgx-i386` artifact; `/etc/sysroot-source.txt` names the
 Mesa run it came from.
