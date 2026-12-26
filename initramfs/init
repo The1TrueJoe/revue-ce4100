@@ -3,6 +3,11 @@
 # Priority is a network console over the wired e1000 NIC, then GPU bring-up.
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
 
+# The CMOS reads 2064, and 32-bit time_t programs (Debian i386 chroots) fail
+# with EOVERFLOW on files stamped past 2038. Start from the image's build
+# time instead. The CMOS isn't written: RTC_SYSTOHC is off, nothing syncs.
+[ "$(date +%s)" -gt 2147483647 ] && date -u -s "@$(cat /etc/build-epoch)" >/dev/null
+
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null

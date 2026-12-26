@@ -114,6 +114,9 @@ rm -f "$keys_in"
 chmod 600 "$dst_keys"
 echo "authorized_keys: $(wc -l < "$dst_keys") keys"
 
+# Build time, for init to set the clock from (the CMOS is past 2038).
+date -u +%s > "$root/etc/build-epoch"
+
 # Every busybox applet, as a link in /bin (nothing we install is replaced).
 applets=$("$here/busybox" --list)
 [ "$(printf '%s\n' "$applets" | wc -l)" -gt 100 ] || { echo "busybox --list: too few applets" >&2; exit 1; }
