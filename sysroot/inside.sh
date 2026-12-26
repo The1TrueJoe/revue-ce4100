@@ -38,6 +38,10 @@ done
 
 apt-get purge -y --auto-remove gcc libc6-dev libegl-dev libgles-dev
 
+# dEQP dlopens the unversioned names, which went with the -dev packages.
+ln -sf libEGL.so.1 /usr/lib/i386-linux-gnu/libEGL.so
+ln -sf libGLESv2.so.2 /usr/lib/i386-linux-gnu/libGLESv2.so
+
 # Debian ships these with a triplet suffix (mesa-utils adds the plain names).
 for b in eglinfo es2_info es2tri; do
   ln -sf $b.i386-linux-gnu /usr/bin/$b
