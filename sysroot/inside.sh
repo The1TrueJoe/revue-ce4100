@@ -31,8 +31,9 @@ apt-get install -y --no-install-recommends \
   libxcb-shm0 libxcb-glx0 \
   gcc libc6-dev libegl-dev libgles-dev
 
-for c in sgx_eglinfo sgx_readback_deep; do
-  gcc -O2 -Wall -o /usr/local/bin/$c /in/$c.c -lEGL -lGLESv2
+for src in /in/*.c; do
+  c=$(basename "$src" .c)
+  gcc -O2 -Wall -o /usr/local/bin/$c "$src" -lEGL -lGLESv2
 done
 
 apt-get purge -y --auto-remove gcc libc6-dev libegl-dev libgles-dev
