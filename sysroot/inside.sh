@@ -18,6 +18,12 @@ Description: mesa-sgx stands in for Debian's gbm and Mesa vendors
 EOF
 dpkg-deb -b /tmp/prov /tmp/prov.deb
 dpkg -i /tmp/prov.deb
+# Left alone, apt swaps the stand-in out for the real ones.
+cat > /etc/apt/preferences.d/no-debian-mesa <<EOF
+Package: libgbm1 mesa-libgallium libglx-mesa0 libegl-mesa0 libgl1-mesa-dri libllvm19
+Pin: version *
+Pin-Priority: -1
+EOF
 
 apt-get update
 apt-get install -y --no-install-recommends \
