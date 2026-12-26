@@ -28,7 +28,7 @@ EOF
 apt-get update
 apt-get install -y --no-install-recommends \
   /in/mesa-sgx_*_i386.deb mesa-utils-bin \
-  libxcb-shm0 \
+  libxcb-shm0 libxcb-glx0 \
   gcc libc6-dev libegl-dev libgles-dev
 
 for c in sgx_eglinfo sgx_readback_deep; do
