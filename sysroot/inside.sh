@@ -4,6 +4,21 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 
+# mesa-sgx brings its own libgbm and is the only EGL/GLX vendor here: stand
+# in for Debian's libgbm1 and Mesa vendors, which pull in libgallium + LLVM.
+mkdir -p /tmp/prov/DEBIAN
+cat > /tmp/prov/DEBIAN/control <<EOF
+Package: sgx-vendor-provides
+Version: 1
+Architecture: i386
+Maintainer: revue-ce4100 CI <ci@localhost>
+Provides: libgbm1, libglx-vendor, libegl-vendor
+Conflicts: libgbm1, mesa-libgallium, libglx-mesa0, libegl-mesa0
+Description: mesa-sgx stands in for Debian's gbm and Mesa vendors
+EOF
+dpkg-deb -b /tmp/prov /tmp/prov.deb
+dpkg -i /tmp/prov.deb
+
 apt-get update
 apt-get install -y --no-install-recommends \
   /in/mesa-sgx_*_i386.deb mesa-utils-bin \
@@ -15,11 +30,19 @@ done
 
 apt-get purge -y --auto-remove gcc libc6-dev libegl-dev libgles-dev
 
-# Every client and the sgx vendor must resolve against what's left.
-miss=$(ldd /usr/local/bin/sgx_* /opt/sgx/lib/i386-linux-gnu/*.so* \
-  /opt/sgx/lib/i386-linux-gnu/*/*.so 2>&1 | grep 'not found' || true)
+# Debian ships these with a triplet suffix (mesa-utils adds the plain names).
+for b in eglinfo es2_info es2tri; do
+  ln -sf $b.i386-linux-gnu /usr/bin/$b
+done
+
+# Every client and the sgx vendor must resolve against what's left (ldd went
+# with libc-dev-bin; ask the loader).
+miss=$(for f in /usr/local/bin/sgx_* /usr/bin/eglinfo.i386-linux-gnu \
+    /opt/sgx/lib/i386-linux-gnu/*.so* /opt/sgx/lib/i386-linux-gnu/*/*.so; do
+  /lib/ld-linux.so.2 --list "$f" 2>&1 | sed "s|^|$f: |"
+done | grep 'not found' || true)
 [ -z "$miss" ] || { echo "unresolved: $miss" >&2; exit 1; }
-command -v eglinfo
+! dpkg -s libllvm19 >/dev/null 2>&1 || { echo "libllvm19 got in" >&2; exit 1; }
 
 dpkg-query -W -f '${Installed-Size}\t${Package}\t${Version}\n' | sort -n \
   > /etc/sysroot-packages.txt
