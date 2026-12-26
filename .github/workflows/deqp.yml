@@ -1,0 +1,53 @@
+name: deqp-gles2
+
+# dEQP-GLES2 (surfaceless) for the GLES2 sysroot, unpacked beside it: the
+# deqp/ tree of the deqp-gles2-i386 artifact goes in the sysroot's root.
+on:
+  workflow_dispatch:
+    inputs:
+      sgx_ref:
+        description: powervr_sgx ref for mesa/VERSION and mesa/tests/deqp
+        default: core/sgx535/mesa
+  push:
+    paths:
+      - deqp/inside.sh
+      - .github/workflows/deqp.yml
+
+jobs:
+  deqp-gles2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: The1TrueJoe/powervr_sgx
+          ref: ${{ inputs.sgx_ref || 'core/sgx535/mesa' }}
+          path: w/powervr_sgx
+          sparse-checkout: |
+            mesa/VERSION
+            mesa/tests/deqp
+          sparse-checkout-cone-mode: false
+
+      - name: Build dEQP-GLES2 in i386 Debian trixie
+        run: |
+          cp deqp/inside.sh w/deqp-inside.sh
+          docker run --rm --platform linux/386 -v "$PWD/w:/w" \
+            i386/debian:trixie sh /w/deqp-inside.sh
+
+      - name: Pack
+        run: |
+          mkdir -p pack out
+          sudo cp -R w/build/deqp/out pack/deqp
+          sudo chown -R "$(id -u):$(id -g)" pack
+          du -sm pack/deqp pack/deqp/* | sort -n
+          cat pack/deqp/version
+          tar -C pack --owner=0 --group=0 --numeric-owner -czf out/deqp-gles2-i386.tar.gz deqp
+          cd out && sha256sum deqp-gles2-i386.tar.gz | tee deqp-gles2-i386.tar.gz.sha256 && ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deqp-gles2-i386
+          path: out/
+          compression-level: 0
+          if-no-files-found: error
